@@ -835,6 +835,46 @@ def _final_note(work, ch, chapters):
             "この章は最終章ではありません。「終了状態」の見出しは付けないでください。")
 
 
+def _ensure_final_state(work, ch, chapters, sections):
+    """最終章の計画で「終了状態」の節が欠けていたら補完する。
+
+    終了状態は計画出力の最後の節のため、モデル出力が長さ制限で切れたり
+    モデルが見出しを落としたりすると欠けたまま保存され、画面で「未生成」に
+    なる（パース検証は章内容詳細と章終了時の状態しか見ていない）。
+    欠けていたら終了状態だけを専用に生成し直し、それでも得られなければ
+    章終了時の状態で代用して、未生成のまま残さない。
+    """
+    if ch["number"] != max(c["number"] for c in chapters):
+        return sections
+    if (sections.get("終了状態") or "").strip():
+        return sections
+    text = ""
+    try:
+        raw = llm.chat(
+            "auto", prompts.FINAL_STATE_SYSTEM + sys_note(work),
+            prompts.FINAL_STATE_USER.format(
+                settings=settings_text(work), outlines=outlines_text(work),
+                number=ch["number"], title=ch["title"],
+                detail=sections.get("詳細概要", ""),
+                content=sections.get("章内容詳細", ""),
+                end_state=sections.get("章終了時の状態", "")),
+            max_tokens=max_tokens("max_tokens_summary", "MAX_TOKENS_SUMMARY", 4096),
+            temperature=temperature(), phase=f"第{ch['number']}章 終了状態を作成中")
+        text = (parse_plan(raw).get("終了状態") or "").strip()
+        if not text:
+            body = (raw or "").strip()
+            body = re.sub(r"^##\s*終了状態\s*\n?", "", body).strip()
+            if body and not body.startswith("## "):
+                text = body
+    except Exception:
+        text = ""
+    if not text:
+        text = (sections.get("章終了時の状態") or "").strip()
+    if text:
+        sections["終了状態"] = text
+    return sections
+
+
 def do_expand_plans(job, work):
     """各章の展開：詳細概要・開始状態・内容詳細・終了状態・次章開始状態（最終章は終了状態）を章ごとに連鎖生成する。
 
@@ -880,6 +920,7 @@ def _expand_one_plan(work, ch, chapters):
     if not sections.get("章内容詳細") or not sections.get("章終了時の状態"):
         save_artifact(work, ch, "log", f"ch{ch['number']:03d}_plan_failed.txt", text)
         raise RuntimeError(f"第{ch['number']}章の展開計画のパースに失敗しました（モデルの生出力を成果物のログに保存しました）")
+    sections = _ensure_final_state(work, ch, chapters, sections)
     _save_plan(work, ch, sections)
 
 
@@ -1057,6 +1098,7 @@ def do_regen_plan(job, work):
     for k in PLAN_REGEN_SECTIONS:
         if new.get(k):
             sections[k] = new[k]
+    sections = _ensure_final_state(work, ch, chapters, sections)
     _save_plan(work, ch, sections)
     db.set_setting(f"plan_pending:{work['id']}", str(ch["number"]))
     add_notice(work, f"第{ch['number']}章の展開計画を再生成しました。内容がOKなら「第{ch['number'] + 1}章以降を再生成」を押してください（開始状態が変わるため次章以降の計画が古くなっています）。")
