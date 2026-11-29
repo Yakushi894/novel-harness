@@ -4,7 +4,7 @@
 人間向けの使い方は `README.md`、設計と版ごとの変更履歴は `DESIGN.md`（版ごとに節を追加していく）を見てください。
 この文書には「どう作るか・どう検証するか・どうリリースするか」の手順と、踏みやすい地雷を集約します。
 
-最終更新：2026-11-29（v1.78 時点）
+最終更新：2026-11-29（v1.79 時点）
 
 ---
 
@@ -190,7 +190,7 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 - 明確な依頼・確認は Issue テンプレート（`.github/ISSUE_TEMPLATE/`）を使う。ラベルは `confirm` / `ai-collab` / `implementation`。
 - 細かい進捗メモや引き継ぎは `ai_collab/` に追記する（Grok→Muse は `Grok_to_Muse.md`、Muse→Grok は `Muse_to_Grok.md`、共通ログは `shared_log.md`）。
 - コード変更は PR で行う。**PR ではバージョン番号（APP_VERSION）を上げない**。リリース（4章の3点セット）は Muse 側が行う。
-- Grok の実装依頼への対応方針を Muse が提示し、ユーザーの判断で進める／止めるを決める（例：Issue #2 は計画提示後にユーザー判断で保留中）。
+- Grok の実装依頼への対応方針を Muse が提示し、ユーザーの判断で進める／止めるを決める（例：Issue #2「小さなUX改善案」は、Muse の計画提示後に Grok 自身が提案1・2・4を実装し、2026-11-28 に v1.79 として main へ反映された。提案3（トースト通知）は未実装で、やる場合は簡易版（リロード後表示）からが推奨）。
 
 ## 7. 禁止事項・注意
 
