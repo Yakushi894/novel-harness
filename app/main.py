@@ -1415,11 +1415,19 @@ def work_detail(work_id: int):
                        + _shown + _fold)
 
     job_html = _jobs_html(w, jobs)
-    art_html = "".join(
-        f"<div><a href='/artifacts/{a['id']}'>"
-        + ("log（異常終了ログ）" if a["kind"] == "log" else esc(a["kind"]))
-        + f"</a> {esc(a['path'])} <span class='muted'>作成：{_fmt_ts(a['created_at'])}</span></div>"
-        for a in arts)
+
+    def _art_line(a):
+        return (f"<div><a href='/artifacts/{a['id']}'>"
+                + ("log（異常終了ログ）" if a["kind"] == "log" else esc(a["kind"]))
+                + f"</a> {esc(a['path'])} <span class='muted'>作成：{_fmt_ts(a['created_at'])}</span></div>")
+
+    # 成果物は章数×種類で際限なく増えるため、お知らせと同じく直近5件だけを
+    # 出し、残りは折りたたみに収める。
+    art_html = "".join(_art_line(a) for a in arts[:5])
+    if len(arts) > 5:
+        art_html += (f"<details><summary>過去の成果物（{len(arts) - 5}件）を表示</summary>"
+                     + "".join(_art_line(a) for a in arts[5:])
+                     + "</details>")
     source_html = "".join(
         f"<div>📄 <a href='/artifacts/{a['id']}'>{esc(os.path.basename(a['path']))}</a>"
         f" <span class='muted'>作成：{_fmt_ts(a['created_at'])}</span></div>"
