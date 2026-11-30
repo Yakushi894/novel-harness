@@ -625,22 +625,30 @@ def _kanji_to_int(s):
 def parse_outline_text(text):
     """概要テキストから (章番号, タイトル, 本文) を抽出する。形式の揺れに強くする。
 
-    本命は「第N章 タイトル」見出し。漢数字（第一章）や markdown 見出し等でも拾う。
+    見出しは「行頭の第N章 タイトル」に限定する（markdown の # や字下げは許容）。
+    本文中に現れる「第N章」への言及で章が割れて概要が化けるのを防ぐため。
+    漢数字（第十章など）は先に数字へ正規化し、数字表記と混在しても
+    取りこぼさない（従来は数字表記が1つでもあると漢数字の章を落としていた）。
     """
     text = text or ""
-    found = re.findall(r"第(\d+)章[ 　]*(.*?)\n(.*?)(?=第\d+章|\Z)", text, re.S)
-    if found:
-        return found
 
     def _sub(m):
         n = _kanji_to_int(m.group(1))
         return f"第{n}章" if n else m.group(0)
 
-    t2 = re.sub(r"第([一二三四五六七八九十]+)章", _sub, text)
-    found = re.findall(r"第(\d+)章[ 　]*(.*?)\n(.*?)(?=第\d+章|\Z)", t2, re.S)
+    t = re.sub(r"第([一二三四五六七八九十]+)章", _sub, text)
+    heads = list(re.finditer(r"^[ \t#＃>]*第(\d+)章[ 　:：]*(.*?)[ \t]*$", t, flags=re.M))
+    if heads:
+        out = []
+        for i, h in enumerate(heads):
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(t)
+            out.append((h.group(1), h.group(2).strip("* 　"), t[h.end():end].strip()))
+        return out
+    # 行頭見出しが無い形式向けの従来フォールバック
+    found = re.findall(r"第(\d+)章[ 　]*(.*?)\n(.*?)(?=第\d+章|\Z)", t, re.S)
     if found:
         return found
-    parts = re.split(r"^.*第(\d+)章[ 　]*(.*?)$", text, flags=re.M)
+    parts = re.split(r"^.*第(\d+)章[ 　]*(.*?)$", t, flags=re.M)
     out = []
     it = iter(parts[1:])
     for num, title, body in zip(it, it, it):
@@ -697,6 +705,33 @@ def do_outline(job, work):
     if not by_num:
         save_artifact(work, None, "log", "outline_failed.txt", text)
         raise RuntimeError("概要のパースに失敗しました（第1章以降の章が読み取れず。モデルの生出力を成果物のログに保存しました）")
+    # 章の不足チェック：出力が長さ制限で切れる・見出し形式が崩れる等で、
+    # 指定章数の一部だけが落ちることがある（例：10章指定で後半の章が無い）。
+    # 不足分だけを1回だけ生成し直して補完し、それでも揃わなければ
+    # お知らせで不足を明示する（無言で章が欠けたままにしない）。
+    if (work.get("mode") or "switch") != "single":
+        expected = int(work.get("num_chapters") or 0)
+        missing = [n for n in range(1, expected + 1) if n not in by_num]
+        if missing:
+            have = "\n\n".join(f"第{n}章 {by_num[n][0]}\n{by_num[n][1]}" for n in sorted(by_num))
+            repair_user = (user + "\n\n【不足分の補完】前回の出力では次の章の概要が読み取れませんでした："
+                           + "、".join(f"第{n}章" for n in missing)
+                           + "\n既に作成済みの章概要は下記のとおりです。これと矛盾しないように、"
+                             "不足している章の概要だけを、必ず「第N章 タイトル」の見出し形式で出力してください"
+                             "（作成済みの章は再出力しないでください）。\n\n# 作成済みの章概要\n" + have)
+            text2 = llm.chat(
+                "auto", prompts.OUTLINE_SYSTEM + sys_note(work), repair_user,
+                max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
+                temperature=temperature(), phase="不足した章概要を補完中")
+            for num, title, body in parse_outline_text(text2):
+                n = int(num)
+                if n in missing and body.strip():
+                    by_num[n] = (title, body)
+            missing = [n for n in range(1, expected + 1) if n not in by_num]
+            if missing:
+                save_artifact(work, None, "log", "outline_partial.txt", text2)
+                add_notice(work, f"第{'・'.join(str(n) for n in missing)}章の概要が生成できませんでした。"
+                                 "お手数ですが「次章の内容」を再実行してください。")
     _write_phase(work["id"], "章概要を保存中", "")
     try:
         db.run("DELETE FROM chapters WHERE work_id=? AND number>=1", (work["id"],))
