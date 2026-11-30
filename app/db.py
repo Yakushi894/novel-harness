@@ -103,6 +103,13 @@ def init_db():
         if "continuation" not in cols:
             c.execute("ALTER TABLE works ADD COLUMN continuation INTEGER DEFAULT 0")
             c.commit()
+        if "erotic_level" not in cols:
+            c.execute("ALTER TABLE works ADD COLUMN erotic_level INTEGER DEFAULT 1")
+            c.commit()
+        ccols = [r[1] for r in c.execute("PRAGMA table_info(chapters)").fetchall()]
+        if "erotic_level" not in ccols:
+            c.execute("ALTER TABLE chapters ADD COLUMN erotic_level INTEGER")
+            c.commit()
         jcols = [r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()]
         if "usage" not in jcols:
             c.execute("ALTER TABLE jobs ADD COLUMN usage TEXT DEFAULT ''")

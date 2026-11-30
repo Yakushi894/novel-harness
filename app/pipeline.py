@@ -301,18 +301,65 @@ def work_mode(work):
     return work.get("mode") or "switch"
 
 
-def sys_note(work):
-    """二次創作ONのとき、システムプロンプトに足す注意書き。"""
+EROTIC_LEVELS = {0: "抑えめ", 1: "標準", 2: "強め", 3: "最強"}
+
+_EROTIC_NOTES = {
+    0: ("【描写レベル：抑えめ】性的な場面は控えめにしてください。直接的な性描写は避け、"
+        "暗示や省略（フェードアウト）で表現し、場面は短く切り上げて物語の本筋を優先してください。"
+        "計画段階でも、性的な場面の比重は低めにしてください。"),
+    2: ("【描写レベル：強め】本作は成人向け（R-18）作品です（登場人物は全員成人）。"
+        "性的な場面は積極的に盛り込み、描写は直接的かつ詳しく、途中で省略したり"
+        "フェードアウトしたりせずに書き切ってください。計画段階では大半の章に性的な場面が"
+        "入るよう配分し、本文では感覚や心理も含めて描写を厚くしてください。"),
+    3: ("【描写レベル：最強】本作は成人向け（R-18）の官能小説です（登場人物は全員成人）。"
+        "性的な描写が作品の中心です。ほぼ全編にわたって最も直接的・詳細な描写を、省略や"
+        "フェードアウトなしで書き続けてください。計画段階では各章に性的な場面を必ず割り当て、"
+        "本文の大きな割合を描写に使ってください。その上で、前章までと場面構成（場所・流れ・"
+        "主導権・シチュエーション）を必ず変え、同じ展開や言い回しの繰り返しは避けてください。"),
+}
+
+
+def erotic_level(work, ch=None):
+    """実効の描写レベル（R-18）：章の上書きがあればそれを、無ければ作品の既定値。
+
+    1（標準）は従来どおりで、誘導文は差し込まない。
+    """
+    if ch is not None:
+        v = ch.get("erotic_level")
+        if v is not None:
+            return int(v)
+    v = work.get("erotic_level")
+    return 1 if v is None else int(v)
+
+
+def erotic_note(work, ch=None):
+    """描写レベルの誘導文（標準では空＝従来動作）。"""
+    return _EROTIC_NOTES.get(erotic_level(work, ch), "")
+
+
+def sys_note(work, ch=None):
+    """システムプロンプトに足す注意書き（二次創作・描写レベル）。
+
+    ch を渡すと、その章の描写レベル上書きが効く。本文・計画など章単位の
+    工程からは ch 付きで呼ぶこと。
+    """
+    parts = []
     if is_fanfic(work):
-        return ("\nなお、本作は既存作品の二次創作です。登場するキャラクターは原作のキャラクターであり、"
-                "言い回し・立ち振る舞いは原作とキャラクター資料に沿わせてください。")
-    return ""
+        parts.append("なお、本作は既存作品の二次創作です。登場するキャラクターは原作のキャラクターであり、"
+                     "言い回し・立ち振る舞いは原作とキャラクター資料に沿わせてください。")
+    en = erotic_note(work, ch)
+    if en:
+        parts.append(en)
+    return "".join("\n" + p for p in parts)
 
 
 def settings_text(work, ctx=None):
     parts = [work["settings"] or ""]
     if is_fanfic(work):
         parts.append("【二次創作】本作は既存作品の二次創作です。キャラクターの言動は原作準拠を意識してください。")
+    en = erotic_note(work)
+    if en:
+        parts.append(en)
     for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='analysis' ORDER BY id", (work["id"],)):
         parts.append("【初期文書解析】\n" + read_text(a["path"]))
     for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='glossary' ORDER BY id", (work["id"],)):
@@ -886,7 +933,7 @@ def _ensure_final_state(work, ch, chapters, sections):
     text = ""
     try:
         raw = llm.chat(
-            "auto", prompts.FINAL_STATE_SYSTEM + sys_note(work),
+            "auto", prompts.FINAL_STATE_SYSTEM + sys_note(work, ch),
             prompts.FINAL_STATE_USER.format(
                 settings=settings_text(work), outlines=outlines_text(work),
                 number=ch["number"], title=ch["title"],
@@ -943,7 +990,7 @@ def _expand_one_plan(work, ch, chapters):
     順で引く）を使うため、全章連鎖生成と単独生成で同じ結果になる。
     """
     text = llm.chat(
-        "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work),
+        "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work, ch),
         prompts.PLAN_EXPAND_USER.format(
             settings=settings_text(work), outlines=outlines_text(work),
             number=ch["number"], title=ch["title"], outline=ch["outline"],
@@ -1116,7 +1163,7 @@ def do_regen_plan(job, work):
         raise RuntimeError("先に「各章を展開」を実行してください")
     notes = (payload.get("notes") or "").strip()
     text = llm.chat(
-        "auto", prompts.PLAN_REGEN_SYSTEM + sys_note(work),
+        "auto", prompts.PLAN_REGEN_SYSTEM + sys_note(work, ch),
         prompts.PLAN_REGEN_USER.format(
             settings=settings_text(work),
             number=ch["number"], title=ch["title"],
@@ -1169,7 +1216,7 @@ def forbidden_scope_text(work, chapter):
 
 def design_prompt(work, chapter, intent, use_tail=True):
     text = llm.chat(
-        "auto", prompts.PROMPT_DESIGN_SYSTEM + sys_note(work),
+        "auto", prompts.PROMPT_DESIGN_SYSTEM + sys_note(work, chapter),
         prompts.PROMPT_DESIGN_USER.format(
             settings=settings_text(work),
             state=current_state(work, chapter["number"]),
@@ -1204,7 +1251,7 @@ def _body_pass(job, work, chapters, thread=False):
             used_model = llm.current_model()
             prev_state = current_state(work, ch["number"])
             body = llm.chat(
-                "auto", prompts.CHAPTER_SYSTEM + sys_note(work),
+                "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
                 prompts.CHAPTER_USER.format(
                     instruction=instruction, settings=settings_text(work),
                     state=prev_state,
@@ -1535,7 +1582,7 @@ def do_generate_thread(job, work):
                 used_model = llm.current_model()
                 prev_state = current_state(work, ch["number"])
                 body = llm.chat(
-                    "auto", prompts.CHAPTER_SYSTEM + sys_note(work),
+                    "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
                     prompts.CHAPTER_USER.format(
                         instruction=instruction, settings=settings_text(work),
                         state=prev_state,
@@ -1834,7 +1881,7 @@ def do_regen_chapter(job, work):
     pw = progress_writer(work, ch, "再生成")
     try:
         body = llm.chat(
-            "auto", prompts.CHAPTER_SYSTEM + sys_note(work),
+            "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
             prompts.CHAPTER_USER.format(
                 instruction=instruction, settings=settings_text(work),
                 state=prev_state,
@@ -1926,7 +1973,7 @@ def _make_rev_outline(work, ch, base_outline, notes, phase):
     plan_text = plan_to_text(plan_secs) if plan_secs else "（なし）"
     try:
         text = llm.chat(
-            "auto", prompts.REV_OUTLINE_SYSTEM + sys_note(work),
+            "auto", prompts.REV_OUTLINE_SYSTEM + sys_note(work, ch),
             prompts.REV_OUTLINE_USER.format(
                 request=work["request"], settings=settings_text(work),
                 outlines=outlines_text(work),
@@ -2056,7 +2103,7 @@ def do_outline_chapter(job, work):
                  "この章の概要は、その続きとして新しい出来事を進める内容にしてください。"
                  "既存文書の内容を要約・再構成しないでください。")
     text = llm.chat(
-        "auto", prompts.OUTLINE_SYSTEM + sys_note(work), user,
+        "auto", prompts.OUTLINE_SYSTEM + sys_note(work, ch), user,
         max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
         temperature=temperature(), phase=f"第{ch['number']}章 概要を作成中")
     found = parse_outline_text(text)

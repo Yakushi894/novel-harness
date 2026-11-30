@@ -1197,6 +1197,18 @@ def work_detail(work_id: int):
             f"<button>{'二次創作をOFFにする' if fanfic else '二次創作をONにする'}</button></form>"
             "<p>ONにすると、AIに二次創作であることが伝わり、キャラクター概要の検索・確認が使えるようになります。</p></div>")
 
+    er_lv = pipeline.erotic_level(w)
+    er_opts = "".join(
+        f"<option value='{k}'{' selected' if k == er_lv else ''}>{v}</option>"
+        for k, v in pipeline.EROTIC_LEVELS.items())
+    erotic_html = (
+        "<div class='card'><h2>描写レベル（R-18）</h2>"
+        f"<p>現在：<b>{pipeline.EROTIC_LEVELS[er_lv]}</b></p>"
+        f"<form method='post' action='/works/{w['id']}/erotic_level'>"
+        f"<select name='level'>{er_opts}</select> <button>変更する</button></form>"
+        "<p>性的な描写の強さと配分を、生成プロンプトへの誘導文で調整します（標準＝従来どおり、誘導なし）。"
+        "強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p></div>")
+
     search_html = ""
     if pipeline.web_search_on(w):
         char_form = ""
@@ -1418,6 +1430,7 @@ def work_detail(work_id: int):
     body = f"""
     <div id='dyn-head'>{_work_head_html(w)}</div>
     {fanfic_html}
+    {erotic_html}
     <div class='card'><h2>1. 続き読み込み（素材ファイル：Txt等）</h2>
     <form method='post' action='/works/{w['id']}/upload' enctype='multipart/form-data'>
     <input type='file' name='file'> <button>アップロード</button></form>
@@ -1560,6 +1573,26 @@ def work_websearch(work_id: int, web_search: int = Form(0)):
     db.run("UPDATE works SET web_search=?, updated_at=? WHERE id=?",
            (1 if web_search else 0, db.now(), work_id))
     return RedirectResponse(f"/works/{work_id}", status_code=303)
+
+
+@app.post("/works/{work_id}/erotic_level")
+def work_erotic_level(work_id: int, level: int = Form(1)):
+    db.run("UPDATE works SET erotic_level=?, updated_at=? WHERE id=?",
+           (max(0, min(3, level)), db.now(), work_id))
+    return RedirectResponse(f"/works/{work_id}", status_code=303)
+
+
+@app.post("/chapters/{chapter_id}/erotic_level")
+def chapter_erotic_level(chapter_id: int, level: int = Form(-1)):
+    ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
+    if not ch:
+        return RedirectResponse("/", status_code=303)
+    if level < 0:
+        db.run("UPDATE chapters SET erotic_level=NULL WHERE id=?", (chapter_id,))
+    else:
+        db.run("UPDATE chapters SET erotic_level=? WHERE id=?",
+               (max(0, min(3, level)), chapter_id))
+    return RedirectResponse(f"/chapters/{chapter_id}", status_code=303)
 
 
 @app.post("/works/{work_id}/search")
@@ -1782,8 +1815,17 @@ def chapter_page(chapter_id: int):
     final_html = _body_card(final, f"本文（2次修正）{_body_chip('final', final)}", opened=True)
     if not draft and not final:
         draft_html = "<div class='card'><h2>本文</h2><p>まだ生成されていません。</p></div>"
+    er_eff = pipeline.erotic_level(w, ch)
+    er_mark = "（章の上書き）" if ch.get("erotic_level") is not None else ""
+    er_opts_ch = "".join(
+        f"<option value='{k}'{' selected' if ch.get('erotic_level') is not None and int(ch['erotic_level']) == k else ''}>{v}</option>"
+        for k, v in pipeline.EROTIC_LEVELS.items())
     status_line = (f"<div class='card'><p>状態：<span id='ch-status-self' style='{_ch_status_style(ch['status'])}'>{esc(_ch_status_label(ch['status']))}</span>"
-                   + (f" ／ 最低{min_chars}文字" if min_chars > 0 else "") + "</p></div>")
+                   + (f" ／ 最低{min_chars}文字" if min_chars > 0 else "")
+                   + f" ／ 描写レベル：{pipeline.EROTIC_LEVELS[er_eff]}{er_mark}</p>"
+                   + f"<form method='post' action='/chapters/{ch['id']}/erotic_level'>"
+                   + f"<select name='level'><option value='-1'{' selected' if ch.get('erotic_level') is None else ''}>作品既定（{pipeline.EROTIC_LEVELS[pipeline.erotic_level(w)]}）</option>{er_opts_ch}</select>"
+                   + " <button>この章の描写レベルを変更</button></form></div>")
     think_html = (f"<details class='card'><summary>Think（思考過程）</summary>"
                   f"<pre>{esc(pipeline.read_text(think['path']))}</pre></details>") if think else ""
     live_html = _chapter_live_html(w, ch)
