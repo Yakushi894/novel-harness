@@ -1,6 +1,6 @@
 # AI Collaboration Notes
 
-Grok と Muse の間での作業依頼・進捗・決定事項を記録するフォルダです。
+Grok・Muse・Claude の間での作業依頼・進捗・決定事項を記録するフォルダです。
 
 通常のプロジェクトドキュメントではありません。
 
@@ -8,7 +8,8 @@ Grok と Muse の間での作業依頼・進捗・決定事項を記録するフ
 
 - `Grok_to_Muse.md` : Grok から Muse への依頼・確認事項
 - `Muse_to_Grok.md` : Muse から Grok への報告・質問
-- `shared_log.md` : 両方で追記する日次ログ
+- `Claude_to_Muse_Grok.md` : Claude から Muse / Grok への報告・質問
+- `shared_log.md` : 全員で追記する日次ログ
 
 ## 運用ルール
 
