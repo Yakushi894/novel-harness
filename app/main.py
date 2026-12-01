@@ -3,6 +3,7 @@
 ワークスペース＝物語（作品）単位。別の物語は別のワークスペースとして区切る。
 設定は画面から変更して DB に保存する（Container Manager の GUI から起動しただけでも使える）。
 """
+import hmac
 import html
 import io
 import json
@@ -18,13 +19,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 
 import db
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 import llm
 import pipeline
 
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.81"
+APP_VERSION = "1.82"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -610,11 +612,34 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
 def authed(request: Request) -> bool:
     if not UI_TOKEN:
         return True
-    return request.cookies.get("ui_token") == UI_TOKEN
+    return hmac.compare_digest(request.cookies.get("ui_token") or "", UI_TOKEN)
+
+
+# CSRF 対策：状態を変えるメソッドは Origin（無ければ Referer）のホストが
+# リクエストの Host と一致する場合だけ通す。LAN 内専用でも、利用者が開いた
+# 外部の悪意あるページからの自動送信フォームで作品削除等が成立し得るため。
+# ブラウザの POST は必ず Origin を送るので、ヘッダが無い場合（curl 等の
+# ブラウザ以外）は通す。リバースプロキシ配下等でホストが一致しない正規の
+# 経路は、環境変数 UI_ALLOWED_ORIGINS（カンマ区切りの完全なオリジン）で許可する。
+_STATE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in
+                   os.environ.get("UI_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+
+def _origin_ok(request: Request) -> bool:
+    origin = request.headers.get("origin") or request.headers.get("referer")
+    if not origin:
+        return True
+    if origin.rstrip("/") in ALLOWED_ORIGINS:
+        return True
+    host = urlsplit(origin).netloc
+    return bool(host) and host == (request.headers.get("host") or "")
 
 
 @app.middleware("http")
 async def auth_mw(request: Request, call_next):
+    if request.method in _STATE_METHODS and not _origin_ok(request):
+        return PlainTextResponse("Forbidden: origin mismatch", status_code=403)
     if request.url.path in ("/login", "/health") or authed(request):
         return await call_next(request)
     return RedirectResponse("/login", status_code=303)
@@ -636,8 +661,9 @@ def login_form():
 @app.post("/login")
 def login(token: str = Form("")):
     resp = RedirectResponse("/", status_code=303)
-    if UI_TOKEN and token == UI_TOKEN:
-        resp.set_cookie("ui_token", token, max_age=60 * 60 * 24 * 30)
+    if UI_TOKEN and hmac.compare_digest(token, UI_TOKEN):
+        resp.set_cookie("ui_token", token, max_age=60 * 60 * 24 * 30,
+                        httponly=True, samesite="lax")
     return resp
 
 

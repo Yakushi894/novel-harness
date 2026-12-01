@@ -37,9 +37,9 @@ If the body or Think output starts repeating while generating, reception stops i
 
 ### Live streaming view and sidebar status
 
-Generation runs in the container's worker, so inference and loop detection continue even if you close the browser. While a chapter generates, its page streams the body and Think in progress (Think is collapsible). The sidebar shows context fill, GPU prefill/decode speeds (servers reporting timings), and the generating chapter with its counts. Pages update asynchronously without a full reload, so reading the next chapter's outline during generation is never interrupted. The initial analysis, the state chain (input/output states individually) and the body are collapsible, and the draft and the revision are shown in separate frames.
+Generation runs in the container's worker, so inference and loop detection continue even if you close the browser. While a chapter generates, its page streams the body and Think in progress (Think is collapsible). The sidebar shows context fill, GPU prefill/decode speeds (servers reporting timings), and the generating chapter with its counts. Pages update asynchronously without a full reload. The initial analysis, the state chain and the body are collapsible, and the draft and the revision are shown in separate frames.
 
-Each chapter also has its own **chapter page** (outline → generated text → **Think** (the model's reasoning) → state → revision notes). An outline can be regenerated per chapter. Regeneration from **revision notes** is two-step: a revised outline is drafted from the notes first (review/edit it), then the body is regenerated from it with a rebuilt instruction sheet and a large token budget in a separate thread. A **state chain** keeps the story state explicit: each chapter takes its start state as input and outputs its end state for the next.
+Each chapter also has its own **chapter page** (outline → generated text → **Think** (the model's reasoning) → state → revision notes). An outline can be regenerated per chapter. Regeneration from **revision notes** is two-step: a revised outline is drafted from the notes first (review/edit it), then the body is regenerated from it with a rebuilt instruction sheet. A **state chain** keeps the story state explicit: each chapter takes its start state as input and outputs its end state for the next.
 
 ### Web search and derivative-work mode
 
@@ -61,7 +61,7 @@ Editable in the Web UI, applied immediately (no restart):
 - **Max Tokens** per stage (chapter outlines / analysis & instruction sheet / body / summary / revision)
 - Temperature, revision-model hint, Synology Chat webhook URL
 
-The UI token is also optional on a LAN (no authentication while the `UI_TOKEN` environment variable is empty).
+The UI token is also optional on a LAN (no authentication while the `UI_TOKEN` environment variable is empty). State-changing requests have a CSRF Origin check; behind a proxy, allow extra origins via `UI_ALLOWED_ORIGINS` (comma-separated).
 
 ## Usage
 
