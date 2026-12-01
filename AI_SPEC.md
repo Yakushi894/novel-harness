@@ -36,6 +36,9 @@
 | `tools/hub_description.py` | Docker Hub 説明文の更新ツール（README 変更時のみ使う） |
 | `ai_collab/` | AI 協働用（README＝運用ルール、Grok_to_Muse.md、Muse_to_Grok.md、shared_log.md） |
 | `.github/ISSUE_TEMPLATE/` | 確認依頼（confirm_request.md）／実装依頼（implement_request.md） |
+| `tests/` | pytest の回帰テスト一式（MOCK_LLM＋一時 DB で独立実行。§3.3 参照） |
+| `.github/workflows/test.yml` | GitHub Actions CI（push / PR で pytest を自動実行） |
+| `requirements-dev.txt` | テスト専用の依存（pytest）。本番イメージには入れない |
 | `docker-compose.dev.yml` | vDSM 検証用（`image: novel-harness:latest` ＋ `build: .`） |
 | `docker-compose.yml` | 本番用（Hub イメージ参照） |
 
@@ -66,7 +69,15 @@ DB_PATH=<data_dir>/harness.db WORKS_DIR=<works_dir> MOCK_LLM=1 \
 - 重複概要の検証用スタブの例：制御ファイルの内容で「第0章＋第1章の二重出力」などを返すよう切り替える。
 - プロンプト分岐の判定注意：モック判定に使うキーワードは複合条件にすること（例：「構成作家」は概要系と指示書系の両方のシステムプロンプトに含まれる）。
 
-### 3.3 検証の原則
+### 3.3 自動テスト（pytest）
+
+- 過去に実際に踏んだ地雷は `tests/` の回帰テストで固定している（Issue #3 で導入）。**PR を出す前・リリース前に必ず `pytest` を通すこと**。GitHub Actions（`.github/workflows/test.yml`）が push / PR で自動実行するので、CI が赤いままマージしない。
+- 実行方法（リポジトリルートで）：`pip install -r app/requirements.txt -r requirements-dev.txt` の後に `pytest -q`。
+- テストは `MOCK_LLM=1` ＋一時ディレクトリの DB / works で独立して走る（本番データには触れない）。土台は `tests/conftest.py`（env の差し替えは app モジュールの import 前に行う。`DB_PATH` 等は import 時に読まれるため）。
+- スモークテスト（`tests/test_smoke.py`）は TestClient の起動でワーカーも立ち上がるため、ファイル名順で最後に実行される前提。他の単体テストはワーカー不在を前提に書くこと。
+- 新しい不具合を直したら、再発防止のテストを `tests/` に追加するのが望ましい。
+
+### 3.4 検証の原則
 
 - **軽いシミュレーションで済ませず、実アプリ／実 DOM で確認する**。配信される HTML に目的の文字列・スクリプトが入っていること、API の実応答、DB の実状態まで見る。
 - バージョン確認は設定画面の正確な文字列 `novel-harness vX.Y` で grep する。素の `v1.15` のような grep は CSS の `1.15em` 等に誤検出する。
