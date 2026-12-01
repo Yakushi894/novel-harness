@@ -28,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.83"
+APP_VERSION = "1.84"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -115,6 +115,8 @@ body{font-family:'Segoe UI',sans-serif;margin:0;line-height:1.6;background:#f4f5
 .meter{background:#e8ebef;border-radius:6px;height:10px;margin:.3em 0;overflow:hidden}
 .meter>div{background:#2e6fdb;height:100%}
 .usage{font-size:.9em;color:#444}
+#nhToast{position:fixed;top:14px;right:14px;z-index:10000;background:#1e7e34;color:#fff;padding:.6em 1.1em;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);opacity:0;transform:translateY(-6px);transition:opacity .25s,transform .25s;pointer-events:none;max-width:80vw}
+#nhToast.show{opacity:1;transform:none}
 .muted{color:#777;font-size:.88em}
 .side-foot{margin-top:1.5em;padding:.6em .4em;border-top:1px solid #2a2e36;font-size:.85em;color:#9aa3af}
 .main{flex:1;padding:1.2em 1.6em;max-width:1000px}
@@ -546,6 +548,36 @@ UX_SCRIPT = """
     for(var i=0;i<btns.length;i++){
       if(btns[i] === e.submitter) btns[i].textContent = '処理中…';
       btns[i].disabled = true;
+    }
+  });
+
+  // 3) トースト通知（Issue #2 提案3の簡易版）：data-toast 属性のあるフォームの
+  //    送信時にメッセージを sessionStorage へ控え、303 リダイレクト後の
+  //    ページ読み込み時に右上へ3秒表示する。フル AJAX 化はせず、現行の
+  //    「送信→リダイレクト→再表示」の作りのまま「保存できた」ことを伝える。
+  function showToast(msg){
+    var t = document.getElementById('nhToast');
+    if(!t){
+      t = document.createElement('div');
+      t.id = 'nhToast';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function(){ t.classList.remove('show'); }, 3000);
+  }
+  try{
+    var pendingToast = sessionStorage.getItem('nh:toast');
+    if(pendingToast){
+      sessionStorage.removeItem('nh:toast');
+      showToast(pendingToast);
+    }
+  }catch(e){}
+  document.addEventListener('submit', function(e){
+    if(e.defaultPrevented) return;
+    var msg = e.target.getAttribute && e.target.getAttribute('data-toast');
+    if(msg){
+      try{ sessionStorage.setItem('nh:toast', msg); }catch(err){}
     }
   });
 
@@ -1324,7 +1356,7 @@ def work_detail(work_id: int):
                             f"<pre>{esc(pipeline.read_text(design_art['path']))}</pre></details>")
         ch_html += f"""<div class='card' id='ch-{ch['number']}'><h3 title='{esc(ch['title'])}'>第{ch['number']}章 {esc(_short_title(ch['title']))}（<span id='ch-status-{ch['number']}' style='{_ch_status_style(ch['status'])}'>{esc(_ch_status_label(ch['status']))}</span>）</h3>
         {chars_note}
-        <form method='post' action='/chapters/{ch['id']}'>
+        <form method='post' action='/chapters/{ch['id']}' data-toast='概要を保存しました'>
         <div class='row'>タイトル<input type='text' name='title' value="{esc(ch['title'])}"></div>
         <div class='row'>概要<textarea name='outline' rows='4'>{esc(ch['outline'])}</textarea></div>
         <button>概要を保存（承認）</button></form>
@@ -1498,7 +1530,7 @@ def work_detail(work_id: int):
     <div class='card'><h2>ジョブ</h2><div id='dyn-jobs'>{job_html}</div></div>
     <div class='card'><h2>成果物</h2>{art_html or '<p>なし</p>'}</div>
     <div class='card'><h2>作品情報</h2>
-    <form method='post' action='/works/{w['id']}/meta'>
+    <form method='post' action='/works/{w['id']}/meta' data-toast='作品情報を保存しました'>
     <div class='row'>欲しい内容<textarea name='request' rows='4'>{esc(w['request'])}</textarea></div>
     <div class='row'>設定資料<textarea name='settings' rows='4'>{esc(w['settings'])}</textarea></div>
     <div class='row'>章数<input type='text' name='num_chapters' value='{w['num_chapters']}' style='width:4em'></div>
@@ -1928,7 +1960,7 @@ def chapter_page(chapter_id: int):
     body = f"""
     <p><a href='/works/{w['id']}'>← 作品ページ「{esc(w['title'])}」に戻る</a></p>
     <div class='card'><h2>章概要</h2>
-    <form method='post' action='/chapters/{ch['id']}'>
+    <form method='post' action='/chapters/{ch['id']}' data-toast='概要を保存しました'>
     <div class='row'>タイトル<input type='text' name='title' value="{esc(ch['title'])}"></div>
     <div class='row'>概要<textarea name='outline' rows='5'>{esc(ch['outline'])}</textarea></div>
     <button>概要を保存（承認）</button></form>
@@ -2317,7 +2349,7 @@ def settings_form():
     ctx_rev_opts = _ctx_opts(pipeline.ctx_window_revise())
     body = f"""
     <script>window.HAlloc=window.HAlloc||function(){{}};window.HCheck=window.HCheck||function(){{}};window.HRev=window.HRev||function(){{}};</script>
-    <form method='post' action='/settings'>
+    <form method='post' action='/settings' data-toast='設定を保存しました'>
     <div class='card'><h2>接続先（推論サーバー）</h2>
     <p>状態：{conn}</p>
     <div class='row'>接続先URL（XeStrata の OpenAI 互換API）<input type='text' name='strata_base_url' value="{esc(cur_url)}" placeholder='http://192.168.1.10:8080'></div>
