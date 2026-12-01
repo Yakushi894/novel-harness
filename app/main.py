@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -16,6 +17,7 @@ import zipfile
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.background import BackgroundTask
 
 import db
 from datetime import datetime, timedelta, timezone
@@ -26,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.82"
+APP_VERSION = "1.83"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -2510,49 +2512,117 @@ def backup_download():
             for fn in files:
                 p = os.path.join(root, fn)
                 z.write(p, os.path.join("works", os.path.relpath(p, base)))
+    # 送信後に一時 zip を消す（放置するとバックアップの度に /tmp へ溜まる）
     return FileResponse(tmp, filename="novel-harness-backup.zip",
-                        media_type="application/zip")
+                        media_type="application/zip",
+                        background=BackgroundTask(os.remove, tmp))
+
+
+RESTORE_MAX_TOTAL = 8 * 1024 * 1024 * 1024  # 展開後サイズの上限（zip bomb 対策）
+
+
+def _valid_sqlite(path) -> bool:
+    """復元前の DB 検証：SQLite ヘッダと PRAGMA integrity_check を確認する。"""
+    try:
+        with open(path, "rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                return False
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            return bool(row) and row[0] == "ok"
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def _evacuate_current_db():
+    """復元で置き換える直前の DB を harness.db.before-restore-<日時> に残す。"""
+    if not os.path.exists(db.DB_PATH):
+        return
+    try:
+        conn = sqlite3.connect(db.DB_PATH, timeout=30)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+    except Exception:
+        pass
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    shutil.copyfile(db.DB_PATH, f"{db.DB_PATH}.before-restore-{stamp}")
 
 
 @app.post("/restore")
 async def restore_upload(file: UploadFile = File(...)):
-    """バックアップ zip からデータを復元する（DB 置き換え＋ファイル書き戻し）。"""
-    if db.one("SELECT id FROM jobs WHERE status IN ('queued','running') LIMIT 1"):
-        return PlainTextResponse(
-            "実行中・待機中のジョブがあるため復元できません。ジョブの完了後に実行してください。",
-            status_code=400)
-    raw = await file.read()
-    buf = io.BytesIO(raw)
-    if not zipfile.is_zipfile(buf):
-        return PlainTextResponse("zip ファイルではありません。", status_code=400)
-    buf.seek(0)
-    restored_db = False
-    restored_files = 0
-    with zipfile.ZipFile(buf) as z:
-        for info in z.infolist():
-            name = info.filename
-            if info.is_dir():
-                continue
-            if name == "harness.db":
-                tmp = db.DB_PATH + ".restore"
-                with open(tmp, "wb") as f:
-                    f.write(z.read(name))
-                os.replace(tmp, db.DB_PATH)
-                for suf in ("-wal", "-shm"):
-                    p = db.DB_PATH + suf
-                    if os.path.exists(p):
-                        os.remove(p)
-                restored_db = True
-            elif name.startswith("works/"):
-                rel = name[len("works/"):]
-                base = os.path.abspath(pipeline.WORKS_DIR)
-                target = os.path.abspath(os.path.join(base, rel))
-                if not target.startswith(base + os.sep):
-                    continue
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                with open(target, "wb") as f:
-                    f.write(z.read(name))
-                restored_files += 1
+    """バックアップ zip からデータを復元する（DB 置き換え＋ファイル書き戻し）。
+
+    堅牢化（Issue #5）：アップロードは一時ファイルへストリーム保存しメモリに
+    全量を載せない。DB は置き換え前に検証し、直前の DB を退避する。復元中は
+    ワーカーを一時停止し、チェック後に新規ジョブが割り込む競合を防ぐ。
+    DB の検証をファイル書き戻しより先に行い、壊れた DB では何も書き換えない。
+    """
+    pipeline.WORKER_PAUSED.set()
+    try:
+        if db.one("SELECT id FROM jobs WHERE status IN ('queued','running') LIMIT 1"):
+            return PlainTextResponse(
+                "実行中・待機中のジョブがあるため復元できません。ジョブの完了後に実行してください。",
+                status_code=400)
+        fd, upath = tempfile.mkstemp(suffix=".zip", dir="/tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            if not zipfile.is_zipfile(upath):
+                return PlainTextResponse("zip ファイルではありません。", status_code=400)
+            restored_db = False
+            restored_files = 0
+            with zipfile.ZipFile(upath) as z:
+                infos = [i for i in z.infolist() if not i.is_dir()]
+                if sum(i.file_size for i in infos) > RESTORE_MAX_TOTAL:
+                    return PlainTextResponse(
+                        "展開後のサイズが上限（8GB）を超えるため復元を中止しました。",
+                        status_code=400)
+                # 1巡目：DB を検証してから置き換える（NG なら何も書き換えない）
+                for info in infos:
+                    if info.filename != "harness.db":
+                        continue
+                    tmp = db.DB_PATH + ".restore"
+                    with z.open(info) as src, open(tmp, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    if not _valid_sqlite(tmp):
+                        os.remove(tmp)
+                        return PlainTextResponse(
+                            "バックアップ内の harness.db が壊れているため復元を中止しました"
+                            "（現在の DB は置き換えていません）。",
+                            status_code=400)
+                    _evacuate_current_db()
+                    os.replace(tmp, db.DB_PATH)
+                    for suf in ("-wal", "-shm"):
+                        p = db.DB_PATH + suf
+                        if os.path.exists(p):
+                            os.remove(p)
+                    restored_db = True
+                # 2巡目：生成ファイルを書き戻す
+                for info in infos:
+                    name = info.filename
+                    if not name.startswith("works/"):
+                        continue
+                    rel = name[len("works/"):]
+                    base = os.path.abspath(pipeline.WORKS_DIR)
+                    target = os.path.abspath(os.path.join(base, rel))
+                    if not target.startswith(base + os.sep):
+                        continue
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with z.open(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    restored_files += 1
+        finally:
+            if os.path.exists(upath):
+                os.remove(upath)
+    finally:
+        pipeline.WORKER_PAUSED.clear()
     if restored_db:
         db.init_db()
     body = f"""

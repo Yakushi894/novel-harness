@@ -1,0 +1,95 @@
+"""バックアップ／復元の堅牢化テスト（Issue #5）。
+
+TestClient は `with` なしで使う（ワーカーを起動しない）。
+共有テスト DB を実際に置き換えるテストを含むため、復元は
+「いまの DB のバックアップを取り、作品を足してから戻す」形で検証する。
+"""
+import glob
+import io
+import os
+import zipfile
+
+import db
+import main
+import pipeline
+from conftest import make_work
+from fastapi.testclient import TestClient
+
+
+def _client():
+    return TestClient(main.app)
+
+
+def _zip_bytes(members: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def _restore(client, data: bytes):
+    return client.post(
+        "/restore",
+        files={"file": ("backup.zip", data, "application/zip")},
+        follow_redirects=False,
+    )
+
+
+def test_backup_zip_is_removed_after_download():
+    before = set(glob.glob("/tmp/*.zip"))
+    r = _client().get("/backup")
+    assert r.status_code == 200
+    assert zipfile.is_zipfile(io.BytesIO(r.content))
+    after = set(glob.glob("/tmp/*.zip"))
+    assert after <= before  # 送信後に一時 zip が残らない
+
+
+def test_restore_roundtrip_and_evacuation():
+    c = _client()
+    r = c.get("/backup")
+    assert r.status_code == 200
+    backup = r.content
+    w = make_work(title="復元で消える作品")
+    r = _restore(c, backup)
+    assert r.status_code == 200
+    # DB がバックアップ時点へ巻き戻り、追加した作品が消えている
+    assert db.one("SELECT id FROM works WHERE id=?", (w["id"],)) is None
+    # 置き換え直前の DB が退避されている
+    assert glob.glob(db.DB_PATH + ".before-restore-*")
+    # ワーカーの一時停止が解除されている
+    assert not pipeline.WORKER_PAUSED.is_set()
+
+
+def test_restore_rejects_corrupt_db_and_writes_nothing():
+    c = _client()
+    marker = os.path.join(pipeline.WORKS_DIR, "corrupt-marker.txt")
+    data = _zip_bytes({
+        "harness.db": b"this is not a sqlite database at all",
+        "works/corrupt-marker.txt": "書かれてはいけない",
+    })
+    r = _restore(c, data)
+    assert r.status_code == 400
+    assert not os.path.exists(marker)  # DB 検証が先なのでファイルも書かれない
+    # 現在の DB は無事（作品が作れる）
+    w = make_work(title="無事な作品")
+    assert db.one("SELECT id FROM works WHERE id=?", (w["id"],)) is not None
+
+
+def test_restore_rejects_non_zip():
+    r = _restore(_client(), b"plain text")
+    assert r.status_code == 400
+
+
+def test_restore_blocked_while_job_queued():
+    c = _client()
+    w = make_work()
+    jid = db.run(
+        "INSERT INTO jobs(work_id, kind, status, payload, created_at, updated_at)"
+        " VALUES(?, 'outline', 'queued', '{}', ?, ?)", (w["id"], db.now(), db.now()))
+    try:
+        r = c.get("/backup")
+        r = _restore(c, r.content)
+        assert r.status_code == 400
+    finally:
+        db.run("DELETE FROM jobs WHERE id=?", (jid,))

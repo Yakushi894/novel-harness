@@ -2191,8 +2191,15 @@ def _usage_sink_for(job_id):
     return sink
 
 
+# セット中はワーカーが新規ジョブを拾わない（DB 復元の競合防止用、Issue #5）。
+WORKER_PAUSED = threading.Event()
+
+
 def worker_loop():
     while True:
+        if WORKER_PAUSED.is_set():
+            time.sleep(0.5)
+            continue
         try:
             job = db.one("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1")
             if not job:

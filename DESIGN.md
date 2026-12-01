@@ -910,3 +910,14 @@ CSRF 対策と UI トークン認証の強化（Issue #4、Claude 提案・Muse 
 - **Cookie 属性**：ログイン時の `ui_token` Cookie に `httponly=True, samesite="lax"` を付与。
 - **定数時間比較**：トークン比較（`authed()` と `/login`）を `hmac.compare_digest` に置き換え。
 - 検証：pytest に `tests/test_security.py`（7件：外部 Origin / Referer で 403、同一オリジン・ヘッダなし・許可オリジンで通過、GET は不干渉、Cookie 属性と正誤トークンの挙動）を追加し、全25件が緑。vDSM 検証コンテナでも実リクエストで外部 Origin の POST が 403 になることを確認。
+
+## 101. v1.83 更新（2026-12-02）
+
+バックアップ／復元の堅牢化（Issue #5、Claude 提案・Muse 実装）。
+
+- **バックアップの一時 zip 掃除**：`backup_download` は `/tmp` に作った zip を送信後に消していなかった。`FileResponse` の `background`（`BackgroundTask(os.remove, tmp)`）で送信完了後に削除する。
+- **復元前の DB 検証**：`harness.db` を置き換える前に、一時ファイルへ展開して SQLite ヘッダ（`SQLite format 3`）と `PRAGMA integrity_check` を確認する（`_valid_sqlite`）。NG なら中止してエラー表示し、現在の DB・ファイルには一切触れない（検証をファイル書き戻しより先に行う2巡構成にした）。
+- **復元前の自動退避**：置き換え直前の DB を `/data/harness.db.before-restore-<日時>` に残す（`_evacuate_current_db`、WAL チェックポイント後にコピー）。
+- **ワーカーとの競合防止**：復元中は `pipeline.WORKER_PAUSED`（threading.Event）を立て、ワーカーが新規ジョブを拾わないようにした（チェック通過後にジョブが割り込んで DB 置き換えと競合する窓を塞ぐ）。既存の「待機中・実行中ジョブがある場合は復元不可」も維持。
+- **メモリと zip bomb 対策**：アップロードを `await file.read()` の全量読みから一時ファイルへのストリーム保存に変更。展開も `shutil.copyfileobj` のストリーム書き出しにし、展開後サイズの合計が上限（8GB）を超える zip は中止する。
+- 検証：pytest に `tests/test_backup_restore.py`（5件：バックアップ後の zip 残留なし／復元の巻き戻しと退避 DB／壊れた DB で 400 かつ何も書かれない／非 zip で 400／ジョブ待機中は 400）を追加し、全30件が緑。
