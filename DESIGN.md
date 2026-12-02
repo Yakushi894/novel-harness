@@ -986,3 +986,14 @@ v1.87 で入った退行の修正（Issue #19、Claude が起票・実装し PR 
 - **修正**：`write_text_atomic` は既存ファイルの mode を引き継ぎ、新規ファイルは従来の `open(path, "w")` と同じ `0o666 & ~umask` にそろえる（プロセスの umask はモジュール読み込み時に一度だけ取得して戻す）。
 - **既存ファイルの救済**：起動時に一度だけ（設定 `perm_fix_v19` で記録）、作品フォルダ配下で mode が 0600 の通常ファイルを従来の mode に戻す（`pipeline.fix_private_file_modes`。シンボリックリンクは対象外、/data は触らない）。
 - テスト：`tests/test_artifacts.py` に3件追加（新規ファイルの mode、既存 mode の引き継ぎ、救済の一回限り）。自動テストは合計58件。
+
+## 107. v1.89 更新（2026-12-02）
+
+DB 層の整理（Issue #12、Muse 実装。Grok・Claude の精査で合意した実施案に、Claude の補足3点を取り込んだ）。
+
+- **接続を確実に閉じる**：`db.q` / `db.run` / `db.init_db` の接続を `contextlib.closing` で包んだ（sqlite3 の `with` は commit/rollback だけで close しない）。呼び出し側のシグネチャは不変。`python -X dev` でも ResourceWarning が出ないことをテストで担保する。
+- **外部キー**：`connect()` で `PRAGMA foreign_keys=ON` と `PRAGMA busy_timeout=30000`（従来の timeout=30 と同値）を明示した。FK が効くのは `chapters.work_id` のみで、artifacts/jobs/notices/reviews の孤立防止は #11 側の対策が担う。既存 DB の孤立行はエラーにならず、新規書き込みから検査される。
+- **スキーマ版管理**：`PRAGMA user_version` で管理する形へ移行。`SCHEMA_VERSION = 1` で、版1は従来の列追加（works 6列・chapters 1列・jobs 1列）と #7 のインデックス3本の冪等な集合。移行と版番号の更新は版ごとのトランザクションで一体に実行する（Python 3.12 の sqlite3 は DDL の前に暗黙のトランザクションを開かないため）。user_version=0 の既存 DB・新規 DB のどちらも冪等に版1へ上がる。復元後の `init_db()` でも同じ経路が走る。
+- **新旧逆転の扱い**：DB の版がアプリより新しい場合、起動時は移行をスキップして版番号も書き換えず、警告をログと画面（全ページの上部）に表示し、ワーカーを起動しない（閲覧のみ）。復元時は検証の段階で 400 で拒否し、現在の DB は無傷に保つ。
+- **SCHEMA コメントの実態合わせ**：`works.stage` は実使用値に、`jobs.kind` / `artifacts.kind` は列挙をやめて参照先（pipeline.HANDLERS／save_artifact の振り分け）を示す形にした（kind が増えてもずれない）。
+- テスト：`tests/test_db_migration.py` を拡張（旧 DB の版＋インデックス確認）し、新規 DB の版・新版 DB の不変・接続クローズ・FK 検査の4件と、`tests/test_backup_restore.py` に新版 DB の復元拒否を追加。自動テストは合計63件。
