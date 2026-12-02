@@ -6,6 +6,7 @@
 2次修正は「1次出力に使ったモデルからロード中モデルが変わった」ことを検知して始める。
 生成パラメータ（Context Window / Max Tokens 等）は設定画面（DB）から読む。
 """
+import hashlib
 import json
 import os
 import re
@@ -1980,6 +1981,39 @@ def glossary_put(term, memo):
            (term, memo, db.now(), db.now()))
 
 
+def glossary_filename(term) -> str:
+    """用語メモのファイル名（#27）。読みやすさのため先頭40文字を残し、
+    用語全体のハッシュ8桁を付けて、記号違い・41文字目以降違いの用語と衝突させない。"""
+    head = re.sub(r"[^\w]+", "_", term)[:40]
+    digest = hashlib.sha1(term.encode("utf-8")).hexdigest()[:8]
+    return f"glossary_{head}_{digest}.txt"
+
+
+def _legacy_glossary_filename(term) -> str:
+    """v2.0 までの用語メモのファイル名（先頭40文字のみ。衝突し得る）。"""
+    return "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+
+
+def glossary_artifacts_for(term, rows):
+    """rows（kind='glossary' の成果物行）のうち、term の用語メモだけを返す（#27）。
+
+    新しい名前はファイル名の完全一致で判定する。旧名（衝突し得る）は、
+    ファイル先頭行が「【用語】{term}」（search.lookup_word の書式）の
+    ものだけを本人と認め、別用語のメモを巻き込まない。
+    """
+    new, legacy = glossary_filename(term), _legacy_glossary_filename(term)
+    out = []
+    for a in rows:
+        name = os.path.basename(a["path"] or "")
+        if name == new:
+            out.append(a)
+        elif name == legacy:
+            first = read_text(a["path"], limit=500).split("\n", 1)[0].strip()
+            if first == f"【用語】{term}":
+                out.append(a)
+    return out
+
+
 def resolve_term(work, term):
     """用語DBにあれば再検索せずそれを使い、なければWeb検索して用語DBに覚える。
 
@@ -2061,17 +2095,16 @@ def run_term_check(work):
     if not terms:
         return
     added, cached = [], []
-    existing = {a["path"] for a in db.q(
-        "SELECT path FROM artifacts WHERE work_id=? AND kind='glossary'", (work["id"],))}
+    existing = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='glossary'", (work["id"],))
     for t in terms:
         checked.append(t)
         try:
             memo, is_new = resolve_term(work, t)
         except Exception:
             continue
-        fname = "glossary_" + re.sub(r"[^\w]+", "_", t)[:40] + ".txt"
-        if not any(p.endswith(fname) for p in existing):
-            save_artifact(work, None, "glossary", fname, memo)
+        # 既にこの用語のメモがあれば作らない（別用語の似た名前と取り違えない・#27）
+        if not glossary_artifacts_for(t, existing):
+            save_artifact(work, None, "glossary", glossary_filename(t), memo)
         (added if is_new else cached).append(t)
     db.set_setting(f"work:{work['id']}:checked_terms", json.dumps(checked, ensure_ascii=False))
     if added:
@@ -2117,8 +2150,7 @@ def do_search_term(job, work):
         notify(f"【小説ハーネス】「{work['title']}」のキャラクター概要（{term}）を作成しました。")
     else:
         memo, is_new = resolve_term(work, term)
-        fname = "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
-        save_artifact(work, None, "glossary", fname, memo)
+        save_artifact(work, None, "glossary", glossary_filename(term), memo)
         if is_new:
             add_notice(work, f"知らない言葉があったので検索し、用語DBに追加しました：{term}")
         notify(f"【小説ハーネス】「{work['title']}」の用語メモ（{term}）を作成しました。")
