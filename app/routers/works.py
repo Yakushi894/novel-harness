@@ -570,7 +570,10 @@ def work_add_chapter(work_id: int, number: int = Form(0)):
 @router.post("/jobs/{job_id}/cancel")
 def job_cancel(job_id: int):
     row = db.one("SELECT work_id FROM jobs WHERE id=?", (job_id,))
-    db.run("UPDATE jobs SET status='cancelled', updated_at=? WHERE id=?", (db.now(), job_id))
+    # 実行中・待機中だけを停止にする。古い画面の「取消」で、完了・失敗済みの
+    # 履歴が cancelled に書き換わらないようにする（#22）
+    db.run("UPDATE jobs SET status='cancelled', updated_at=? "
+           "WHERE id=? AND status IN ('queued','running')", (db.now(), job_id))
     return RedirectResponse(f"/works/{row['work_id']}" if row else "/", status_code=303)
 
 
