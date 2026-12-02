@@ -931,3 +931,28 @@ CSRF 対策と UI トークン認証の強化（Issue #4、Claude 提案・Muse 
 - エラー時：サーバーがエラー応答を返す場合はページ遷移しないためトーストは出ず、従来のエラー表示がそのまま出る（Issue の「エラーはトースト＋既存警告の併用可」の範囲内）。送信が `confirm()` で中止された場合は控えない（二重押し防止と同じ作法）。
 - 検証：pytest に `tests/test_toast.py`（対象フォームへの data-toast 付与と、スクリプト・CSS の配信確認）を追加し全32件が緑。JS の挙動（送信で控える → 再読み込みで表示して消す → 控えが無ければ出ない）は node のスタブ DOM で検証。vDSM 検証コンテナでも配信 HTML を確認。
 - これで Issue #2 の提案 1〜4 がすべて実装済みとなった（1・2・4 は v1.79 で Grok が実装、3 が本版）。
+
+## 103. v1.85 更新（2026-12-02）
+
+小さな不具合修正3件（Issue #17・#11・#10、Grok 起票／Claude レビュー／Muse 実装）をまとめて収録。
+
+### #17（#4 の残り：非ASCIIトークンの 500 と Referer 正規化）
+
+- `authed()` と `login()` の `hmac.compare_digest` を UTF-8 の bytes 比較に変更（str 同士は非ASCIIで `TypeError` → 500 だった）。
+- あわせて、ログイン時の `set_cookie` が latin-1 でエンコードされるため、非ASCIIトークンでは比較を通っても Cookie 発行で落ちることが判明。Cookie 値には `quote(token)` を入れ、`authed()` で `unquote` してから比較する形にした（ASCII トークンでは従来と同一値）。
+- `_origin_ok()` は、Referer（パス付き URL）を `scheme://netloc` に正規化してから `ALLOWED_ORIGINS` と照合するようにした（従来は生 URL のまま照合していたため、許可済みオリジンでもパス付き Referer が一致しなかった）。
+- テスト：`tests/test_security.py` に3件追加（日本語トークンのログイン可否、非ASCII Cookie で落ちないこと、パス付き Referer の許可）。
+
+### #11（存在しない ID の 500 と削除ガード）
+
+- `work_download` / `work_upload` / `work_single_act` に作品が無い場合の 404（`PlainTextResponse("not found")`、既存の流儀）を追加。
+- 削除ガード：`work_delete` / `chapter_delete` は、その作品に `queued` / `running` のジョブがあれば削除せず、お知らせ（「実行中・待機中のジョブがあるため削除できませんでした。先に「現在の作業」から停止してください」）を出して作品ページへ戻す。章の削除も作品全体ジョブでガードする（全体ジョブが章一覧を回すため）。削除ボタンの confirm 文にも一文追加。
+- テスト：`tests/test_notfound_delete.py` に5件追加。
+
+### #10（素材 TXT の文字コード対応とサイズ上限）
+
+- `pipeline.decode_upload(raw)` を新設：`utf-8-sig`（厳密、BOM は除去）→ `cp932`（厳密）の順に試し、どちらでも読めなければ `ValueError` で拒否（`errors="replace"` の文字化け取り込みを廃止。ユーザー決定仕様どおり。UTF-16 は対象外）。
+- サイズ上限 `pipeline.UPLOAD_MAX_BYTES`（既定 10MB、環境変数 `UPLOAD_MAX_BYTES` で変更可）を追加し、`read(上限+1)` で超過を検出して 400 で拒否。
+- 素材取り込みの3箇所（作品作成・追加アップロード・単章モード）を共通関数に集約。作品作成では作品を作る前に検証し、読めない素材で作品だけが残らないようにした。cp932 と判定した場合はお知らせに「素材を Shift_JIS として読み込みました」を必須で出す。保存は従来どおり UTF-8 に統一。
+- テスト：`tests/test_upload_encoding.py` に6件追加（判定3種＋判定不能、作成時 CP932＋お知らせ、BOM 除去、上限拒否、単章モード）。
+- 自動テストは合計46件。

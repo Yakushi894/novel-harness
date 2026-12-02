@@ -270,6 +270,29 @@ def latest_artifact(work_id, chapter_id, kind):
     )
 
 
+# 素材アップロードのサイズ上限（バイト）。環境変数 UPLOAD_MAX_BYTES で変更可（#10）
+UPLOAD_MAX_BYTES = int(os.environ.get("UPLOAD_MAX_BYTES", str(10 * 1024 * 1024)))
+
+
+def decode_upload(raw: bytes):
+    """アップロードされた素材 TXT を文字列にする（#10）。
+
+    utf-8-sig（厳密。BOM は取り除かれる）→ cp932（厳密）の順に試し、
+    どちらでも読めなければ ValueError。戻り値は (本文, 判定した文字コード名)。
+    保存側は UTF-8 に統一されているため、ここで変換まで済ませる。
+    """
+    try:
+        return raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("cp932"), "cp932"
+    except UnicodeDecodeError:
+        raise ValueError(
+            "素材ファイルの文字コードを判定できませんでした"
+            "（対応形式：UTF-8 / Shift_JIS）")
+
+
 def read_text(path, limit=None):
     try:
         with open(path, encoding="utf-8") as f:

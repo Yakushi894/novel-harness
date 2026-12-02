@@ -21,14 +21,14 @@ from starlette.background import BackgroundTask
 
 import db
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 import llm
 import pipeline
 
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.84"
+APP_VERSION = "1.85"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -646,7 +646,9 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
 def authed(request: Request) -> bool:
     if not UI_TOKEN:
         return True
-    return hmac.compare_digest(request.cookies.get("ui_token") or "", UI_TOKEN)
+    # Cookie 値はログイン時に quote 済み（非ASCIIトークン対策・#17）
+    cookie = unquote(request.cookies.get("ui_token") or "")
+    return hmac.compare_digest(cookie.encode("utf-8"), UI_TOKEN.encode("utf-8"))
 
 
 # CSRF 対策：状態を変えるメソッドは Origin（無ければ Referer）のホストが
@@ -666,7 +668,13 @@ def _origin_ok(request: Request) -> bool:
         return True
     if origin.rstrip("/") in ALLOWED_ORIGINS:
         return True
-    host = urlsplit(origin).netloc
+    parts = urlsplit(origin)
+    if parts.scheme and parts.netloc:
+        # Referer はパス付きの完全な URL で来るため、scheme://netloc に
+        # 正規化してから許可リストと照合する（#17）
+        if f"{parts.scheme}://{parts.netloc}" in ALLOWED_ORIGINS:
+            return True
+    host = parts.netloc
     return bool(host) and host == (request.headers.get("host") or "")
 
 
@@ -695,9 +703,12 @@ def login_form():
 @app.post("/login")
 def login(token: str = Form("")):
     resp = RedirectResponse("/", status_code=303)
-    if UI_TOKEN and hmac.compare_digest(token, UI_TOKEN):
-        resp.set_cookie("ui_token", token, max_age=60 * 60 * 24 * 30,
-                        httponly=True, samesite="lax")
+    if UI_TOKEN and hmac.compare_digest(token.encode("utf-8"),
+                                         UI_TOKEN.encode("utf-8")):
+        # 非ASCIIトークンでも Set-Cookie ヘッダ（latin-1）で落ちないよう
+        # パーセントエンコードして入れる（#17）。読み側は authed() で unquote
+        resp.set_cookie("ui_token", quote(token, safe=""),
+                        max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax")
     return resp
 
 
@@ -796,7 +807,7 @@ def index():
         f"<div class='card'><a href='/works/{w['id']}'><b>{esc(w['title'])}</b></a>"
         f" ― 状態：{esc(STAGE_LABEL.get(_display_stage(w), _display_stage(w)))}"
         f" <form method='post' action='/works/{w['id']}/delete' style='display:inline' "
-        f"onsubmit=\"return confirm('このワークスペースを削除しますか？（作品データが消えます。用語DBは残ります）')\">"
+        f"onsubmit=\"return confirm('このワークスペースを削除しますか？（作品データが消えます。用語DBは残ります。実行中・待機中のジョブがある場合は削除できません）')\">"
         f"<button style='background:#b03a3a;border-color:#b03a3a'>削除</button></form></div>"
         for w in works) or "<p>まだワークスペースがありません。左のサイドバーか下のフォームから作成してください。</p>"
     form = """<div class='card'><h2>新規ワークスペース（物語ごとに作成）</h2>
@@ -824,6 +835,21 @@ async def create_work(title: str = Form(...), request: str = Form(""), settings:
                       num_chapters: int = Form(3), mode: str = Form("switch"),
                       min_chars: int = Form(0), continuation: int = Form(0),
                       source_file: UploadFile = File(None)):
+    # 素材は作品を作る前に検証する（読めない素材で作品だけ残さない・#10）
+    source_text = source_name = source_enc = None
+    if source_file is not None and source_file.filename:
+        raw = await source_file.read(pipeline.UPLOAD_MAX_BYTES + 1)
+        if len(raw) > pipeline.UPLOAD_MAX_BYTES:
+            return PlainTextResponse(
+                f"素材ファイルが大きすぎます（上限 {pipeline.UPLOAD_MAX_BYTES // (1024 * 1024)}MB）",
+                status_code=400)
+        if raw:
+            try:
+                source_text, source_enc = pipeline.decode_upload(raw)
+            except ValueError as e:
+                return PlainTextResponse(str(e), status_code=400)
+            source_name = re.sub(r"[^\w.\-]+", "_",
+                                 source_file.filename or "source.txt")
     base = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower() or "work"
     if mode == "single":
         num_chapters = 1
@@ -839,13 +865,11 @@ async def create_work(title: str = Form(...), request: str = Form(""), settings:
     slug = f"{base}-{int(time.time()) % 1000000}-{wid}"
     db.run("UPDATE works SET slug=? WHERE id=?", (slug, wid))
     pipeline.work_dir(slug)
-    if source_file is not None and source_file.filename:
-        raw = await source_file.read()
-        if raw:
-            text = raw.decode("utf-8", errors="replace")
-            name = re.sub(r"[^\w.\-]+", "_", source_file.filename or "source.txt")
-            w = db.one("SELECT * FROM works WHERE id=?", (wid,))
-            pipeline.save_artifact(w, None, "source", name, text)
+    if source_text is not None:
+        w = db.one("SELECT * FROM works WHERE id=?", (wid,))
+        pipeline.save_artifact(w, None, "source", source_name, source_text)
+        if source_enc == "cp932":
+            pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")
     return RedirectResponse(f"/works/{wid}", status_code=303)
 
 
@@ -1367,7 +1391,7 @@ def work_detail(work_id: int):
         <form method='post' action='/chapters/{ch['id']}/expand_plan_design' style='margin-top:.5em'>
         <button>この章の展開計画・生成指示書再生成</button></form>{plan_block}{design_block}
         <div class='row'><a href='/chapters/{ch['id']}'>章ページを開く（本文・Think・状態・修正要綱で再生成）</a></div>
-        <form method='post' action='/chapters/{ch['id']}/delete' onsubmit="return confirm('この章を削除しますか？（本文・概要も消えます）')" style='margin-top:.5em'>
+        <form method='post' action='/chapters/{ch['id']}/delete' onsubmit="return confirm('この章を削除しますか？（本文・概要も消えます。実行中・待機中のジョブがある場合は削除できません）')" style='margin-top:.5em'>
         <button style='background:#b03a3a;border-color:#b03a3a'>この章を削除</button></form></div>"""
 
     # 工程の「✔ 終了済み」バッジ：直近ジョブの完了、または成果物の揃い具合で判定
@@ -1543,7 +1567,7 @@ def work_detail(work_id: int):
     <div class='row' style='color:#c0392b;font-weight:700'>※「続きを書く」の場合、読み込んだ文書は「第0章」として読み込まれます。新しい本文の生成は第1章から始まります。</div>
     <button>保存</button></form></div>
     <div class='card'><h2>ワークスペースの削除</h2>
-    <form method='post' action='/works/{w['id']}/delete' onsubmit="return confirm('このワークスペースを削除しますか？（作品データが消えます。用語DBは残ります）')">
+    <form method='post' action='/works/{w['id']}/delete' onsubmit="return confirm('このワークスペースを削除しますか？（作品データが消えます。用語DBは残ります。実行中・待機中のジョブがある場合は削除できません）')">
     <button style='background:#b03a3a;border-color:#b03a3a'>このワークスペースを削除</button></form>
     <p>作品データは消えますが、<b>用語DBに覚えた単語の意味は残ります</b>（次回から再検索せず使えます）。</p></div>"""
     active = any(j["status"] in ("queued", "running") for j in jobs)
@@ -1552,9 +1576,21 @@ def work_detail(work_id: int):
                 live_url=f"/works/{work_id}/live.json" if active else None)
 
 
+def _active_jobs(work_id):
+    """実行中・待機中のジョブ（削除ガード用・#11）。"""
+    return db.q("SELECT * FROM jobs WHERE work_id=? "
+                "AND status IN ('queued','running') ORDER BY id", (work_id,))
+
+
 @app.post("/works/{work_id}/delete")
 def work_delete(work_id: int):
     w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+    if w and _active_jobs(work_id):
+        # 実行中のワーカーが削除済み作品へ書き続けてゴースト化するのを防ぐ（#11）
+        pipeline.add_notice(
+            w, "実行中・待機中のジョブがあるため削除できませんでした。"
+               "先に「現在の作業」から停止してください")
+        return RedirectResponse(f"/works/{work_id}", status_code=303)
     if w:
         import shutil
         shutil.rmtree(os.path.join(pipeline.WORKS_DIR, w["slug"]), ignore_errors=True)
@@ -1724,10 +1760,21 @@ def work_meta(work_id: int, request: str = Form(""), settings: str = Form(""),
 @app.post("/works/{work_id}/upload")
 async def work_upload(work_id: int, file: UploadFile = File(...)):
     w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
-    raw = await file.read()
-    text = raw.decode("utf-8", errors="replace")
+    if not w:
+        return PlainTextResponse("not found", status_code=404)
+    raw = await file.read(pipeline.UPLOAD_MAX_BYTES + 1)
+    if len(raw) > pipeline.UPLOAD_MAX_BYTES:
+        return PlainTextResponse(
+            f"素材ファイルが大きすぎます（上限 {pipeline.UPLOAD_MAX_BYTES // (1024 * 1024)}MB）",
+            status_code=400)
+    try:
+        text, enc = pipeline.decode_upload(raw)
+    except ValueError as e:
+        return PlainTextResponse(str(e), status_code=400)
     name = re.sub(r"[^\w.\-]+", "_", file.filename or "source.txt")
     pipeline.save_artifact(w, None, "source", name, text)
+    if enc == "cp932":
+        pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")
     return RedirectResponse(f"/works/{work_id}", status_code=303)
 
 
@@ -1815,6 +1862,14 @@ def chapter_delete(chapter_id: int):
     ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
     if not ch:
         return RedirectResponse("/", status_code=303)
+    if _active_jobs(ch["work_id"]):
+        # 作品全体を回すジョブも含め、実行中は章を消さない（#11）
+        w = db.one("SELECT * FROM works WHERE id=?", (ch["work_id"],))
+        if w:
+            pipeline.add_notice(
+                w, "実行中・待機中のジョブがあるため章を削除できませんでした。"
+                   "先に「現在の作業」から停止してください")
+        return RedirectResponse(f"/works/{ch['work_id']}", status_code=303)
     for a in db.q("SELECT * FROM artifacts WHERE chapter_id=?", (chapter_id,)):
         try:
             os.remove(a["path"])
@@ -2088,12 +2143,23 @@ async def work_single_act(work_id: int, notes: str = Form(""), file: UploadFile 
     生成まで進む。初回生成では指示文を作品の「欲しい内容」へ追記して効かせる。
     """
     w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+    if not w:
+        return PlainTextResponse("not found", status_code=404)
     if file is not None and file.filename:
-        raw = await file.read()
+        raw = await file.read(pipeline.UPLOAD_MAX_BYTES + 1)
+        if len(raw) > pipeline.UPLOAD_MAX_BYTES:
+            return PlainTextResponse(
+                f"素材ファイルが大きすぎます（上限 {pipeline.UPLOAD_MAX_BYTES // (1024 * 1024)}MB）",
+                status_code=400)
         if raw:
-            text = raw.decode("utf-8", errors="replace")
+            try:
+                text, enc = pipeline.decode_upload(raw)
+            except ValueError as e:
+                return PlainTextResponse(str(e), status_code=400)
             name = re.sub(r"[^\w.\-]+", "_", file.filename or "source.txt")
             pipeline.save_artifact(w, None, "source", name, text)
+            if enc == "cp932":
+                pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")
     chs = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,))
     if chs and chs[0]["status"] in ("generating", "revising"):
         return RedirectResponse(f"/works/{work_id}", status_code=303)  # 生成中は何もしない
@@ -2304,6 +2370,8 @@ def work_export_combined(work_id: int):
 @app.get("/works/{work_id}/download")
 def work_download(work_id: int):
     w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+    if not w:
+        return PlainTextResponse("not found", status_code=404)
     parts = [w["title"], ""]
     for ch in db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,)):
         a = pipeline.latest_artifact(work_id, ch["id"], "final")
