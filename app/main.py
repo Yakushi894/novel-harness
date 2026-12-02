@@ -40,7 +40,7 @@ async def _lifespan(_app):
 
 app = FastAPI(title="novel-harness", lifespan=_lifespan)
 
-APP_VERSION = "1.96"
+APP_VERSION = "1.97"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -106,83 +106,7 @@ def _display_stage(w) -> str:
         return "analyzed"
     return "draft"
 
-CSS = """
-*{box-sizing:border-box}
-body{font-family:'Segoe UI',sans-serif;margin:0;line-height:1.6;background:#f4f5f7;color:#222}
-.layout{display:flex;min-height:100vh}
-.sidebar{width:280px;flex:0 0 280px;background:#17191d;color:#dfe3e8;padding:1em .8em;position:sticky;top:0;height:100vh;overflow-y:auto}
-.sidebar a{color:#dfe3e8;text-decoration:none}
-.brand{font-size:1.15em;font-weight:700;padding:.2em .4em .8em}
-.side-sec{font-size:.78em;color:#8b93a1;text-transform:uppercase;letter-spacing:.08em;margin:1em .4em .3em}
-.ws-item{display:block;padding:.45em .6em;border-radius:8px;margin:.15em 0}
-.ws-item:hover{background:#23262d}
-.ws-item.active{background:#2e6fdb;color:#fff}
-.ws-item .st{display:block;font-size:.75em;color:#9aa3af}
-.ws-item.active .st{color:#cfe2ff}
-.ch-item{display:flex;align-items:center;gap:.3em;padding:.3em .6em .3em 1.2em;border-radius:8px;font-size:.92em}
-.ch-item:hover{background:#23262d}
-.ch-item a{flex:1}
-.ch-del{background:transparent;border:none;color:#9aa3af;cursor:pointer;padding:.1em .35em;font-size:.9em;border-radius:6px}
-.ch-del:hover{background:#4a2323;color:#ff9a9a}
-.meter{background:#e8ebef;border-radius:6px;height:10px;margin:.3em 0;overflow:hidden}
-.meter>div{background:#2e6fdb;height:100%}
-.usage{font-size:.9em;color:#444}
-#nhToast{position:fixed;top:14px;right:14px;z-index:10000;background:#1e7e34;color:#fff;padding:.6em 1.1em;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);opacity:0;transform:translateY(-6px);transition:opacity .25s,transform .25s;pointer-events:none;max-width:80vw}
-#nhToast.show{opacity:1;transform:none}
-.muted{color:#777;font-size:.88em}
-.side-foot{margin-top:1.5em;padding:.6em .4em;border-top:1px solid #2a2e36;font-size:.85em;color:#9aa3af}
-.main{flex:1;padding:1.2em 1.6em;max-width:1000px}
-textarea{width:100%} input[type=text]{width:100%}
-.card{background:#fff;border:1px solid #dde1e6;border-radius:10px;padding:1em 1.2em;margin:1em 0;box-shadow:0 1px 2px rgba(0,0,0,.04)}
-.warn{border-color:#c33;background:#fff5f5}
-pre{white-space:pre-wrap;background:#f7f7f7;padding:1em;border-radius:8px}
-button{padding:.45em 1.1em;border:1px solid #2e6fdb;background:#2e6fdb;color:#fff;border-radius:8px;cursor:pointer}
-button:hover{background:#255cb8}
-button:disabled{opacity:.55;cursor:wait}
-button:disabled:hover{background:#2e6fdb}
-.copy-wrap{position:relative}
-.copy-btn{position:absolute;top:.45em;right:.45em;padding:.15em .7em;font-size:.8em;opacity:.85;z-index:2}
-.copy-btn:hover{opacity:1}
-.side-toggle{float:right;background:transparent;border:1px solid #3a3f47;color:#dfe3e8;padding:.05em .5em;font-size:.85rem;border-radius:6px}
-.layout.side-collapsed .sidebar{width:52px;flex:0 0 52px;padding:1em .35em;overflow-x:hidden}
-.layout.side-collapsed .sidebar .side-sec,
-.layout.side-collapsed .sidebar .ws-item,
-.layout.side-collapsed .sidebar .ch-item,
-.layout.side-collapsed .sidebar .side-foot{display:none}
-.layout.side-collapsed .brand{font-size:0;padding:.2em 0 .6em;text-align:center}
-.layout.side-collapsed .side-toggle{float:none}
-form.act{margin-top:.9em}
-form.act button{padding:.32em .95em}
-form.act span{display:block;margin-top:.3em;color:#444;font-size:.92em;line-height:1.55}
-.switch{position:relative;display:inline-block;width:46px;height:26px;vertical-align:middle;margin-right:.5em}
-.switch input{opacity:0;width:0;height:0}
-.switch .sl{position:absolute;inset:0;background:#bbb;border-radius:999px;transition:.2s;cursor:pointer}
-.switch .sl:before{content:'';position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
-.switch input:checked + .sl{background:#2e6fdb}
-.switch input:checked + .sl:before{transform:translateX(20px)}
-.row{margin:.5em 0}
-summary{cursor:pointer;font-weight:600}
-.steps{color:#555}
-h1{margin-top:.2em}
-@media (max-width:820px){
-  .layout{flex-direction:column;min-height:auto}
-  .sidebar{width:100%;flex:none;position:static;height:auto;overflow:visible;padding:.7em .8em}
-  .brand{padding-bottom:.3em}
-  .side-sec{margin:.6em .4em .2em}
-  .ws-item{display:inline-block;margin:.15em .2em;background:#23262d}
-  .ws-item.active{background:#2e6fdb}
-  .ch-item{padding-left:.6em}
-  .side-foot{margin-top:.8em}
-  .main{padding:.8em .7em;max-width:100%}
-  .card{padding:.8em .8em;margin:.7em 0}
-  h1{font-size:1.45em}
-  h2{font-size:1.2em}
-  input,textarea,select{font-size:16px}
-  button{max-width:100%}
-  pre{padding:.7em;font-size:.92em}
-  .steps{font-size:.9em}
-}
-"""
+from ui.styles import CSS
 
 
 def esc(s) -> str:
@@ -427,214 +351,14 @@ def sidebar(current_id=None, chapters=None) -> str:
         "</div></div>")
 
 
-POLL_SCRIPT = """
-<script>
-(function(){
-  var url = __URL__;
-  function swap(id, html){
-    var el = document.getElementById(id);
-    if(!el || el.innerHTML === html) return;
-    var opens = [];
-    var ds = el.querySelectorAll('details');
-    for(var i=0;i<ds.length;i++) opens.push(ds[i].open);
-    el.innerHTML = html;
-    var nd = el.querySelectorAll('details');
-    for(var j=0;j<nd.length && j<opens.length;j++) if(opens[j]) nd[j].open = true;
-  }
-  // 未送信の入力（書きかけの文）があるか。初期値と違う textarea・入力欄・
-  // チェックが1つでもあれば「記入中」とみなす。
-  function dirty(){
-    var els = document.querySelectorAll('textarea, input');
-    for(var i=0;i<els.length;i++){
-      var e = els[i];
-      if(e.type === 'hidden' || e.type === 'file' || e.type === 'submit' || e.type === 'button') continue;
-      if(e.type === 'checkbox' || e.type === 'radio'){
-        if(e.checked !== e.defaultChecked) return true;
-      } else if(e.value !== e.defaultValue) return true;
-    }
-    return false;
-  }
-  function tick(){
-    fetch(url).then(function(r){ return r.json(); }).then(function(j){
-      if(j.stop) return;
-      var wantReload = !!j.reload;
-      var nearBottom = (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 240);
-      var regions = j.regions || {};
-      for(var id in regions) swap(id, regions[id]);
-      var texts = j.texts || {};
-      for(var tid in texts){
-        var e = document.getElementById(tid);
-        if(e && e.textContent !== texts[tid]) e.textContent = texts[tid];
-      }
-      var styles = j.styles || {};
-      for(var sid in styles){
-        var se = document.getElementById(sid);
-        if(se && se.style.cssText !== styles[sid]) se.style.cssText = styles[sid];
-      }
-      if(nearBottom) window.scrollTo(0, document.documentElement.scrollHeight);
-      // 生成終了時の確定リロードは、未送信の入力がある間は行わない
-      // （書きかけの文が消えるため）。送信すれば画面遷移で確定表示になるし、
-      // 入力を初期値に戻せば次のポーリングでリロードされる。
-      if(wantReload && !dirty()){ location.reload(); return; }
-      setTimeout(tick, 4000);
-    }).catch(function(){ setTimeout(tick, 8000); });
-  }
-  setTimeout(tick, 4000);
-})();
-</script>
-"""
+from ui.scripts import (FOLD_SCRIPT, POLL_SCRIPT, SIDEBAR_SCRIPT,
+                            UX_SCRIPT)
 
 
-FOLD_SCRIPT = """
-<script>
-// 本文（1次出力）の折りたたみ状態を WEB セッション内で覚える：
-// 一度折りたたんだら、ほかの章でも折りたたんだ状態で始まる（開き直したらそちらを覚える）。
-(function(){
-  var KEY = 'nh:fold:draft';
-  var d = document.querySelector("details[data-fold='draft']");
-  if(!d) return;
-  try{
-    var v = sessionStorage.getItem(KEY);
-    if(v === 'closed') d.removeAttribute('open');
-    else if(v === 'open') d.setAttribute('open', '');
-  }catch(e){}
-  d.addEventListener('toggle', function(){
-    try{ sessionStorage.setItem(KEY, d.open ? 'open' : 'closed'); }catch(e){}
-  });
-})();
-</script>
-"""
 
 
-SIDEBAR_SCRIPT = """
-<script>
-(function(){
-  function tick(){
-    fetch('/sidebar.json').then(function(r){ return r.json(); }).then(function(j){
-      var el = document.getElementById('dyn-side');
-      var html = (j.regions || {})['dyn-side'];
-      if(el && html && el.innerHTML !== html) el.innerHTML = html;
-      setTimeout(tick, 10000);
-    }).catch(function(){ setTimeout(tick, 15000); });
-  }
-  setTimeout(tick, 10000);
-})();
-</script>
-"""
 
 
-UX_SCRIPT = """
-<script>
-// UI改善（Grok提案 Issue #2 の 1・2・4）：全ページ共通。
-// 1) フォーム二重押し防止：送信したらそのフォームのボタンを無効化し、
-//    押したボタンを「処理中…」にする。復帰は送信後の画面遷移（リロード）で
-//    自然に行われる。サーバー側でも enqueue が同一ジョブの重複を弾く。
-// 2) <pre> へのコピーボタン自動付与：逐次更新で差し替わった <pre> にも
-//    MutationObserver で追随する。LAN内 http では Clipboard API が
-//    使えない場合があるため execCommand へフォールバックする。
-// 4) サイドバーの折りたたみ：状態は localStorage に記憶する。
-(function(){
-  var layout = document.querySelector('.layout');
-  var sideBtn = document.getElementById('side-toggle');
-  function applySide(collapsed){
-    if(!layout) return;
-    if(collapsed) layout.classList.add('side-collapsed');
-    else layout.classList.remove('side-collapsed');
-    if(sideBtn){
-      sideBtn.textContent = collapsed ? '▶' : '◀';
-      sideBtn.title = collapsed ? 'サイドバーを広げる' : 'サイドバーを折りたたむ';
-    }
-  }
-  var collapsed = false;
-  try{ collapsed = localStorage.getItem('nh:sidebar') === 'collapsed'; }catch(e){}
-  applySide(collapsed);
-  if(sideBtn) sideBtn.addEventListener('click', function(){
-    collapsed = !collapsed;
-    try{ localStorage.setItem('nh:sidebar', collapsed ? 'collapsed' : 'open'); }catch(e){}
-    applySide(collapsed);
-  });
-
-  document.addEventListener('submit', function(e){
-    if(e.defaultPrevented) return;  // confirm() 等で中止された送信は対象外
-    var btns = e.target.querySelectorAll('button');
-    for(var i=0;i<btns.length;i++){
-      if(btns[i] === e.submitter) btns[i].textContent = '処理中…';
-      btns[i].disabled = true;
-    }
-  });
-
-  // 3) トースト通知（Issue #2 提案3の簡易版）：data-toast 属性のあるフォームの
-  //    送信時にメッセージを sessionStorage へ控え、303 リダイレクト後の
-  //    ページ読み込み時に右上へ3秒表示する。フル AJAX 化はせず、現行の
-  //    「送信→リダイレクト→再表示」の作りのまま「保存できた」ことを伝える。
-  function showToast(msg){
-    var t = document.getElementById('nhToast');
-    if(!t){
-      t = document.createElement('div');
-      t.id = 'nhToast';
-      document.body.appendChild(t);
-    }
-    t.textContent = msg;
-    t.classList.add('show');
-    setTimeout(function(){ t.classList.remove('show'); }, 3000);
-  }
-  try{
-    var pendingToast = sessionStorage.getItem('nh:toast');
-    if(pendingToast){
-      sessionStorage.removeItem('nh:toast');
-      showToast(pendingToast);
-    }
-  }catch(e){}
-  document.addEventListener('submit', function(e){
-    if(e.defaultPrevented) return;
-    var msg = e.target.getAttribute && e.target.getAttribute('data-toast');
-    if(msg){
-      try{ sessionStorage.setItem('nh:toast', msg); }catch(err){}
-    }
-  });
-
-  function copyText(text, done){
-    function fallback(){
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try{ document.execCommand('copy'); }catch(e){}
-      document.body.removeChild(ta); done();
-    }
-    if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(text).then(done, fallback);
-    } else fallback();
-  }
-  function attachCopy(pre){
-    if(pre.getAttribute('data-copy') === '1') return;
-    pre.setAttribute('data-copy', '1');
-    var wrap = document.createElement('div');
-    wrap.className = 'copy-wrap';
-    pre.parentNode.insertBefore(wrap, pre);
-    wrap.appendChild(pre);
-    var b = document.createElement('button');
-    b.type = 'button'; b.className = 'copy-btn'; b.textContent = 'コピー';
-    b.addEventListener('click', function(){
-      copyText(pre.innerText, function(){
-        b.textContent = 'コピーしました';
-        setTimeout(function(){ b.textContent = 'コピー'; }, 1600);
-      });
-    });
-    wrap.appendChild(b);
-  }
-  function attachAll(){
-    var pres = document.querySelectorAll('pre');
-    for(var i=0;i<pres.length;i++) attachCopy(pres[i]);
-  }
-  attachAll();
-  if(window.MutationObserver && document.body){
-    new MutationObserver(function(){ attachAll(); })
-      .observe(document.body, {childList:true, subtree:true});
-  }
-})();
-</script>
-"""
 
 
 def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = False,
@@ -773,83 +497,12 @@ async def login(request: Request, token: str = Form("")):
     return RedirectResponse("/", status_code=303)
 
 
-_DROP_OVERLAY = ("<div id='dropOverlay' style='display:none;position:fixed;inset:0;"
-                 "background:rgba(36,150,237,.13);border:3px dashed #2496ed;z-index:9999;"
-                 "pointer-events:none;text-align:center;padding-top:42vh;font-size:1.25em;"
-                 "font-weight:bold;color:#1b6ac9'>__MSG__</div>")
+from ui.scripts import DROP_SCRIPT_INDEX, DROP_SCRIPT_WORK
 
-_DROP_JS_COMMON = """
-  var overlay = document.getElementById('dropOverlay');
-  function hasFiles(e) {
-    return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0;
-  }
-  window.addEventListener('dragover', function (e) {
-    if (hasFiles(e)) { e.preventDefault(); overlay.style.display = 'block'; }
-  });
-  window.addEventListener('dragleave', function (e) {
-    if (!e.relatedTarget) overlay.style.display = 'none';
-  });
-"""
 
 # 作品ページ：ドロップしたファイルをその作品の素材として即アップロードする。
-DROP_SCRIPT_WORK = (
-    _DROP_OVERLAY.replace("__MSG__", "TXTファイルをドロップすると素材に追加します")
-    + "<script>(function () {" + _DROP_JS_COMMON + """
-  window.addEventListener('drop', function (e) {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    overlay.style.display = 'none';
-    var f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!f) return;
-    var fd = new FormData();
-    fd.append('file', f);
-    fetch('/works/__WID__/upload', { method: 'POST', body: fd })
-      .then(function () { location.reload(); });
-  });
-})();</script>""")
 
 # トップページ：ドロップしたファイルをワークスペース作成フォームにセットする。
-DROP_SCRIPT_INDEX = (
-    _DROP_OVERLAY.replace("__MSG__", "TXTファイルをドロップすると作成フォームにセットします")
-    + "<script>(function () {" + _DROP_JS_COMMON + """
-  var form = document.querySelector('form[action="/works"]');
-  var input = form ? form.querySelector('input[name="source_file"]') : null;
-  var dropped = null;
-  var s = document.getElementById('srcName');
-  var clr = document.getElementById('srcClear');
-  function showFile(name) {
-    if (s) s.textContent = name ? '選択中: ' + name : '';
-    if (clr) clr.style.display = name ? '' : 'none';
-  }
-  if (input) input.addEventListener('change', function () {
-    dropped = null;
-    showFile(input.files && input.files[0] ? input.files[0].name : '');
-  });
-  if (clr) clr.addEventListener('click', function () {
-    dropped = null;
-    if (input) input.value = '';
-    showFile('');
-  });
-  window.addEventListener('drop', function (e) {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    overlay.style.display = 'none';
-    var f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!f || !input) return;
-    dropped = f;
-    try { input.files = e.dataTransfer.files; } catch (err) {}
-    showFile(f.name);
-  });
-  if (form) form.addEventListener('submit', function (e) {
-    if (dropped && input && (!input.files || !input.files.length)) {
-      e.preventDefault();
-      var fd = new FormData(form);
-      fd.set('source_file', dropped);
-      fetch('/works', { method: 'POST', body: fd })
-        .then(function (r) { location.href = r.url; });
-    }
-  });
-})();</script>""")
 
 
 def setup_banner() -> str:

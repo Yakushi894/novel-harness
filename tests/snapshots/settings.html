@@ -1,0 +1,327 @@
+<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>設定</title><style>
+*{box-sizing:border-box}
+body{font-family:'Segoe UI',sans-serif;margin:0;line-height:1.6;background:#f4f5f7;color:#222}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:280px;flex:0 0 280px;background:#17191d;color:#dfe3e8;padding:1em .8em;position:sticky;top:0;height:100vh;overflow-y:auto}
+.sidebar a{color:#dfe3e8;text-decoration:none}
+.brand{font-size:1.15em;font-weight:700;padding:.2em .4em .8em}
+.side-sec{font-size:.78em;color:#8b93a1;text-transform:uppercase;letter-spacing:.08em;margin:1em .4em .3em}
+.ws-item{display:block;padding:.45em .6em;border-radius:8px;margin:.15em 0}
+.ws-item:hover{background:#23262d}
+.ws-item.active{background:#2e6fdb;color:#fff}
+.ws-item .st{display:block;font-size:.75em;color:#9aa3af}
+.ws-item.active .st{color:#cfe2ff}
+.ch-item{display:flex;align-items:center;gap:.3em;padding:.3em .6em .3em 1.2em;border-radius:8px;font-size:.92em}
+.ch-item:hover{background:#23262d}
+.ch-item a{flex:1}
+.ch-del{background:transparent;border:none;color:#9aa3af;cursor:pointer;padding:.1em .35em;font-size:.9em;border-radius:6px}
+.ch-del:hover{background:#4a2323;color:#ff9a9a}
+.meter{background:#e8ebef;border-radius:6px;height:10px;margin:.3em 0;overflow:hidden}
+.meter>div{background:#2e6fdb;height:100%}
+.usage{font-size:.9em;color:#444}
+#nhToast{position:fixed;top:14px;right:14px;z-index:10000;background:#1e7e34;color:#fff;padding:.6em 1.1em;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);opacity:0;transform:translateY(-6px);transition:opacity .25s,transform .25s;pointer-events:none;max-width:80vw}
+#nhToast.show{opacity:1;transform:none}
+.muted{color:#777;font-size:.88em}
+.side-foot{margin-top:1.5em;padding:.6em .4em;border-top:1px solid #2a2e36;font-size:.85em;color:#9aa3af}
+.main{flex:1;padding:1.2em 1.6em;max-width:1000px}
+textarea{width:100%} input[type=text]{width:100%}
+.card{background:#fff;border:1px solid #dde1e6;border-radius:10px;padding:1em 1.2em;margin:1em 0;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.warn{border-color:#c33;background:#fff5f5}
+pre{white-space:pre-wrap;background:#f7f7f7;padding:1em;border-radius:8px}
+button{padding:.45em 1.1em;border:1px solid #2e6fdb;background:#2e6fdb;color:#fff;border-radius:8px;cursor:pointer}
+button:hover{background:#255cb8}
+button:disabled{opacity:.55;cursor:wait}
+button:disabled:hover{background:#2e6fdb}
+.copy-wrap{position:relative}
+.copy-btn{position:absolute;top:.45em;right:.45em;padding:.15em .7em;font-size:.8em;opacity:.85;z-index:2}
+.copy-btn:hover{opacity:1}
+.side-toggle{float:right;background:transparent;border:1px solid #3a3f47;color:#dfe3e8;padding:.05em .5em;font-size:.85rem;border-radius:6px}
+.layout.side-collapsed .sidebar{width:52px;flex:0 0 52px;padding:1em .35em;overflow-x:hidden}
+.layout.side-collapsed .sidebar .side-sec,
+.layout.side-collapsed .sidebar .ws-item,
+.layout.side-collapsed .sidebar .ch-item,
+.layout.side-collapsed .sidebar .side-foot{display:none}
+.layout.side-collapsed .brand{font-size:0;padding:.2em 0 .6em;text-align:center}
+.layout.side-collapsed .side-toggle{float:none}
+form.act{margin-top:.9em}
+form.act button{padding:.32em .95em}
+form.act span{display:block;margin-top:.3em;color:#444;font-size:.92em;line-height:1.55}
+.switch{position:relative;display:inline-block;width:46px;height:26px;vertical-align:middle;margin-right:.5em}
+.switch input{opacity:0;width:0;height:0}
+.switch .sl{position:absolute;inset:0;background:#bbb;border-radius:999px;transition:.2s;cursor:pointer}
+.switch .sl:before{content:'';position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked + .sl{background:#2e6fdb}
+.switch input:checked + .sl:before{transform:translateX(20px)}
+.row{margin:.5em 0}
+summary{cursor:pointer;font-weight:600}
+.steps{color:#555}
+h1{margin-top:.2em}
+@media (max-width:820px){
+  .layout{flex-direction:column;min-height:auto}
+  .sidebar{width:100%;flex:none;position:static;height:auto;overflow:visible;padding:.7em .8em}
+  .brand{padding-bottom:.3em}
+  .side-sec{margin:.6em .4em .2em}
+  .ws-item{display:inline-block;margin:.15em .2em;background:#23262d}
+  .ws-item.active{background:#2e6fdb}
+  .ch-item{padding-left:.6em}
+  .side-foot{margin-top:.8em}
+  .main{padding:.8em .7em;max-width:100%}
+  .card{padding:.8em .8em;margin:.7em 0}
+  h1{font-size:1.45em}
+  h2{font-size:1.2em}
+  input,textarea,select{font-size:16px}
+  button{max-width:100%}
+  pre{padding:.7em;font-size:.92em}
+  .steps{font-size:.9em}
+}
+</style></head><body><div class='layout'><div class='sidebar'>SIDEBAR</div><div class='main'><h1>設定</h1>
+    <script>window.HAlloc=window.HAlloc||function(){};window.HCheck=window.HCheck||function(){};window.HRev=window.HRev||function(){};</script>
+    <form method='post' action='/settings' data-toast='設定を保存しました'>
+    <div class='card'><h2>接続先（推論サーバー）</h2>
+    <p>状態：モックモード</p>
+    <div class='row'>接続先URL（XeStrata の OpenAI 互換API）<input type='text' name='strata_base_url' value="" placeholder='http://192.168.1.10:8080'></div>
+    <div class='row'>APIキー（未設定／空欄なら変更しません。LAN 内でキー不要な場合は空のままでOK）<input type='password' name='strata_api_key' value=''></div>
+    <div class='row'>2次修正モデルの目印（ロード中モデルIDに含まれる文字列。空欄なら「1次出力と違うモデルへの変更」で判定）<input type='text' name='revise_model_hint' value="" placeholder='例：q4'></div>
+    <div class='row'>Synology Chat Webhook URL（空欄なら通知はコンテナのログのみ）<input type='text' name='chat_webhook_url' value=""></div>
+    </div>
+    <div class='card'><h2>モデル / 生成パラメータ</h2>
+    <p style='color:#e5484d;font-weight:bold;margin:.3em 0'>※ 値を変更しても、保存を押すまで変更されません（画面の数値はプレビューです）。</p>
+    <div id='tokenOverTop' style='color:#e5484d;font-weight:bold'></div>
+    <div class='row'>Context Window（トークン）<select name='ctx_window' onchange='HAlloc()' oninput='HAlloc()'><option value='65536' >64k（65536）</option><option value='131072' >128k（131072）</option><option value='262144' selected>256k（262144）</option><option value='524288' >512k（524288）</option></select> プロンプトに載せる文脈量の目安に使います（実際の上限はサーバー側の最大コンテキストです）。<b>変更すると、その場で下の各 Max Tokens が比率に応じて再配置されます</b>（各工程は別スレッド実行のため、合計ではなく工程ごとに再配置します。手動調整した値も再配置で上書きされます）</div>
+    <div class='row'>Context Window（2次修正用）<select name='ctx_window_revise' onchange='HRev()' oninput='HRev()'><option value='65536' >64k（65536）</option><option value='131072' >128k（131072）</option><option value='262144' >256k（262144）</option><option value='524288' selected>512k（524288）</option></select><span id='reviseAlloc' style='font-weight:bold'></span> 2次修正はモデルが変わる前提なので、大きめのモデルに合わせて最大にしておくのが既定です。モデル変更時の2次修正では、この値の<b>80%</b>を Max Tokens に自動設定します。モデルが変わらない場合（スレッドモード等）は、通常の Context Window の80%を使います</div>
+    <div class='row'>Max Tokens：概要生成<input type='text' name='max_tokens_outline' value='235776' style='width:10em' oninput='HCheck()'> 章概要作成（全体概要・章ごとの概要・修正概要・展開計画）の枠です。別スレッド実行でウィンドウの90%まで使います</div>
+    <div class='row'>Max Tokens：生成指示書・文書解析<input type='text' name='max_tokens_design' value='235776' style='width:10em' oninput='HCheck()'> 初期読み込み（文書解析）と生成指示書の枠です。文書解析は出力が長くなりがちです（実測で約17,000トークン）。表示値は実行値です</div>
+    <div class='row'><label class='switch'><input type='checkbox' name='design_no_truncate' value='1' checked><span class='sl'></span></label>生成指示書・文書解析の打ち切り防止（ONなら Context Window の90%まで使い、実際の上限はサーバー側がプロンプト分を差し引いて自動調整します。OFFなら上の入力値が上限）</div>
+    <div class='row'><label class='switch'><input type='checkbox' name='loop_detect' value='1' checked><span class='sl'></span></label>ループ検出（ONなら、同じ文やフレーズが異常に繰り返される生成を自動で止めます。「○○さまならしょうがない」のような決め台詞の繰り返しで誤って止まる場合はOFFにしてください）</div>
+    <div class='row'><label class='switch'><input type='checkbox' name='loop_body_only' value='1' ><span class='sl'></span></label>ループ検出は本文のみに適用（ONなら、状態シート・概要・計画などの構造化出力では検出しません。対象は本文生成・続き書き・2次修正だけになります）</div>
+    <div class='row'><label class='switch'><input type='checkbox' name='parser_retry' value='1' checked><span class='sl'></span></label>概要・展開計画の形式崩れを自動で再試行（ONなら、章概要や展開計画の形式が崩れて読み取れなかったときに、形式を指定して最大2回まで自動で生成し直します。回復系の呼び出しは不足分の補完と合わせて1ジョブ3回までです）</div>
+    <div class='row'>通信断リトライ：最大回数<input type='text' name='llm_retry_max' value='2' style='width:10em' oninput='HCheck()'> 推論サーバーとの一時的な通信断（接続失敗・途中切断・502/503/504）でジョブを即失敗にせず、自動で再試行する最大回数です。0で無効。タイムアウトとループ検出は再試行しません</div>
+    <div class='row'>通信断リトライ：待ち秒（1回目）<input type='text' name='llm_retry_wait_1' value='60' style='width:10em' oninput='HCheck()'> 1回目の再試行までの待ち時間（秒）。推論サーバーの再起動やモデル読み込みには数分かかるため長めが既定です。待機中も停止ボタンは効きます</div>
+    <div class='row'>通信断リトライ：待ち秒（2回目以降）<input type='text' name='llm_retry_wait_2' value='300' style='width:10em' oninput='HCheck()'> 2回目以降の再試行までの待ち時間（秒）</div>
+    <div class='row'>Max Tokens：本文生成（1次出力）<input type='text' name='max_tokens_chapter' value='209664' style='width:10em' oninput='HCheck()'> 本文生成は別スレッド実行のため、実行時は Context Window の80%を自動使用します（表示値は実行値です）。思考トークンも内数です</div>
+    <div class='row'>Max Tokens：要約<input type='text' name='max_tokens_summary' value='26112' style='width:10em' oninput='HCheck()'> 章の終了後に、次章へ渡す要約と状態スナップショットを作る枠です。状態は詳細に記録するため、思考分も含めて余裕を持たせています</div>
+    <div class='row'>Max Tokens：2次修正<input type='text' name='max_tokens_revise' value='419328' style='width:10em' oninput='HCheck()'> 2次修正も別スレッド実行のため、実行時はモデル切替時はこの値（2次用 Context Window の80%）、同モデル時は通常ウィンドウの80%（209,664）を自動使用します（表示値は実行値です）</div>
+    <div class='row'>Temperature<input type='text' name='temperature' value='0.8' style='width:10em' oninput='HCheck()'> </div>
+    <div class='row'>思考予算 reasoning_budget_tokens（0＝サーバー任せ）<input type='text' name='reasoning_budget_tokens' value='' style='width:10em' oninput='HCheck()'> thinking の上限の目安です。ジョブ表示のメーター（budget）にも使います</div>
+    <div class='row'><label><input type='checkbox' name='web_search_enabled' value='1' checked> Web検索を有効にする（用語・キャラクター検索。外部へ送るのは検索語のみ）</label></div>
+    <div class='row'><label><input type='checkbox' name='show_fanfic_button' value='1' checked> 二次創作ボタンを表示する</label></div>
+    <button>保存</button>
+    <div id='tokenOver' style='color:#e5484d;font-weight:bold;margin-top:.5em'></div>
+    <p>保存すると即時反映されます（コンテナ再起動は不要）。モデル自体は相手先API準拠で、
+    各リクエスト時点でサーバーがサーブ中のモデルが使われます。</p></div></form>
+    <script>
+    (function () {
+      var ctxSel = document.querySelector('select[name="ctx_window"]');
+      var revSel = document.querySelector('select[name="ctx_window_revise"]');
+      var names = ['max_tokens_outline', 'max_tokens_design', 'max_tokens_chapter',
+                   'max_tokens_summary', 'max_tokens_revise'];
+      function alloc(ctx) {
+        function v(pct, lo) { var n = Math.floor(ctx * pct / 256) * 256; return Math.max(lo, n); }
+        return {
+          max_tokens_outline: v(0.90, 4096), max_tokens_design: v(0.45, 4096),
+          max_tokens_chapter: v(0.80, 4096), max_tokens_summary: v(0.10, 4096)
+        };
+      }
+      function field(n) { return document.querySelector('input[name="' + n + '"]'); }
+      function check() {
+        var ctx = ctxSel ? (parseInt(ctxSel.value || '0', 10) || 0) : 0;
+        var rc = revSel ? (parseInt(revSel.value || '0', 10) || 0) : 0;
+        var over = [];
+        names.forEach(function (n) {
+          var el = field(n);
+          var v = parseInt((el && el.value) || '0', 10) || 0;
+          var win = (n === 'max_tokens_revise') ? rc : ctx;
+          if (win && v > Math.floor(win * 0.9)) over.push(n.replace('max_tokens_', ''));
+        });
+        var msg = '';
+        if (over.length) {
+          msg = 'ウィンドウの90%を超えている項目があります（' + over.join('、')
+            + '）。各工程は別スレッド実行のため合計は無関係で、実行時は90%で頭打ちになります';
+        }
+        ['tokenOver', 'tokenOverTop'].forEach(function (id) {
+          var w = document.getElementById(id);
+          if (w) w.textContent = msg;
+        });
+      }
+      function applyCtx() {
+        if (!ctxSel) return;
+        var c = parseInt(ctxSel.value || '0', 10) || 0;
+        var a = alloc(c);
+        Object.keys(a).forEach(function (n) { var el = field(n); if (el) el.value = a[n]; });
+        var nt = field('design_no_truncate');
+        var df = field('max_tokens_design');
+        if (nt && nt.checked && df && c) df.value = Math.max(4096, Math.floor(c * 0.9 / 256) * 256);
+        check();
+      }
+      function revNote() {
+        var el = document.getElementById('reviseAlloc');
+        if (!revSel) return;
+        var rc = parseInt(revSel.value || '0', 10) || 0;
+        var v = Math.max(4096, Math.floor(rc * 0.8 / 256) * 256);
+        if (el) el.textContent = rc ? ' → モデル変更時の2次修正 Max Tokens: ' + v.toLocaleString() + '（この値の80%）' : '';
+        var f = field('max_tokens_revise');
+        if (f && rc) f.value = v;
+        check();
+      }
+      if (ctxSel) {
+        ctxSel.addEventListener('change', applyCtx);
+        ctxSel.addEventListener('input', applyCtx);
+      }
+      if (revSel) {
+        revSel.addEventListener('change', revNote);
+        revSel.addEventListener('input', revNote);
+      }
+      var ntBox = field('design_no_truncate');
+      if (ntBox) ntBox.addEventListener('change', applyCtx);
+      window.HAlloc = applyCtx;
+      window.HCheck = check;
+      window.HRev = revNote;
+      revNote();
+      names.forEach(function (n) {
+        var el = field(n);
+        if (el) el.addEventListener('input', check);
+      });
+      check();
+    })();
+    </script>
+    <div class='card'><h2>データのバックアップ／復元</h2>
+    <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
+    ボリュームを引き継げばデータはそのまま残ります。別の環境へ移す場合や、ボリュームごと作り直す場合に備えて、
+    データ一式を zip でバックアップ／復元できます。</p>
+    <div class='row'><a href='/backup'><button>バックアップをダウンロード（zip）</button></a></div>
+    <form method='post' action='/restore' enctype='multipart/form-data'>
+    <div class='row'>バックアップ zip<input type='file' name='file' accept='.zip' required></div>
+    <button>バックアップから復元</button></form>
+    <p>復元は DB を置き換え、生成ファイルを書き戻します（既存の追加ファイルは残ります）。
+    実行中のジョブがないときに行い、復元後はコンテナの再起動を推奨します。</p></div>
+    <div class='card' style='text-align:center'>
+    <a href='https://hub.docker.com/r/yuichi894/novel-harness' target='_blank' rel='noopener' style='text-decoration:none;color:#9fd0ff'>
+    <svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' role='img' aria-label='Docker Hub'><g fill='#2496ed'><rect x='13' y='1' width='8' height='8' rx='1.5'/><rect x='23' y='1' width='8' height='8' rx='1.5'/><rect x='13' y='11' width='8' height='8' rx='1.5'/><rect x='23' y='11' width='8' height='8' rx='1.5'/><rect x='33' y='11' width='8' height='8' rx='1.5'/><path d='M54 23c-.8 8.4-6.8 14-15 14H19C10.8 37 4.8 31.4 4 23h50z'/><path d='M50 23c2.5-.6 4.4-2.2 5.4-4.6-2 .3-3.9-.3-5.2-1.6.3 2.2.3 4.2 0 6.2z'/></g></svg>
+    <div style='font-weight:bold;margin-top:.2em'>Docker Hub</div>
+    <div>yuichi894/novel-harness</div></a>
+    <p>novel-harness v1.96 ／ イメージの更新は Docker Hub から取得してください</p></div></div></div>
+<script>
+(function(){
+  function tick(){
+    fetch('/sidebar.json').then(function(r){ return r.json(); }).then(function(j){
+      var el = document.getElementById('dyn-side');
+      var html = (j.regions || {})['dyn-side'];
+      if(el && html && el.innerHTML !== html) el.innerHTML = html;
+      setTimeout(tick, 10000);
+    }).catch(function(){ setTimeout(tick, 15000); });
+  }
+  setTimeout(tick, 10000);
+})();
+</script>
+
+<script>
+// UI改善（Grok提案 Issue #2 の 1・2・4）：全ページ共通。
+// 1) フォーム二重押し防止：送信したらそのフォームのボタンを無効化し、
+//    押したボタンを「処理中…」にする。復帰は送信後の画面遷移（リロード）で
+//    自然に行われる。サーバー側でも enqueue が同一ジョブの重複を弾く。
+// 2) <pre> へのコピーボタン自動付与：逐次更新で差し替わった <pre> にも
+//    MutationObserver で追随する。LAN内 http では Clipboard API が
+//    使えない場合があるため execCommand へフォールバックする。
+// 4) サイドバーの折りたたみ：状態は localStorage に記憶する。
+(function(){
+  var layout = document.querySelector('.layout');
+  var sideBtn = document.getElementById('side-toggle');
+  function applySide(collapsed){
+    if(!layout) return;
+    if(collapsed) layout.classList.add('side-collapsed');
+    else layout.classList.remove('side-collapsed');
+    if(sideBtn){
+      sideBtn.textContent = collapsed ? '▶' : '◀';
+      sideBtn.title = collapsed ? 'サイドバーを広げる' : 'サイドバーを折りたたむ';
+    }
+  }
+  var collapsed = false;
+  try{ collapsed = localStorage.getItem('nh:sidebar') === 'collapsed'; }catch(e){}
+  applySide(collapsed);
+  if(sideBtn) sideBtn.addEventListener('click', function(){
+    collapsed = !collapsed;
+    try{ localStorage.setItem('nh:sidebar', collapsed ? 'collapsed' : 'open'); }catch(e){}
+    applySide(collapsed);
+  });
+
+  document.addEventListener('submit', function(e){
+    if(e.defaultPrevented) return;  // confirm() 等で中止された送信は対象外
+    var btns = e.target.querySelectorAll('button');
+    for(var i=0;i<btns.length;i++){
+      if(btns[i] === e.submitter) btns[i].textContent = '処理中…';
+      btns[i].disabled = true;
+    }
+  });
+
+  // 3) トースト通知（Issue #2 提案3の簡易版）：data-toast 属性のあるフォームの
+  //    送信時にメッセージを sessionStorage へ控え、303 リダイレクト後の
+  //    ページ読み込み時に右上へ3秒表示する。フル AJAX 化はせず、現行の
+  //    「送信→リダイレクト→再表示」の作りのまま「保存できた」ことを伝える。
+  function showToast(msg){
+    var t = document.getElementById('nhToast');
+    if(!t){
+      t = document.createElement('div');
+      t.id = 'nhToast';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function(){ t.classList.remove('show'); }, 3000);
+  }
+  try{
+    var pendingToast = sessionStorage.getItem('nh:toast');
+    if(pendingToast){
+      sessionStorage.removeItem('nh:toast');
+      showToast(pendingToast);
+    }
+  }catch(e){}
+  document.addEventListener('submit', function(e){
+    if(e.defaultPrevented) return;
+    var msg = e.target.getAttribute && e.target.getAttribute('data-toast');
+    if(msg){
+      try{ sessionStorage.setItem('nh:toast', msg); }catch(err){}
+    }
+  });
+
+  function copyText(text, done){
+    function fallback(){
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); }catch(e){}
+      document.body.removeChild(ta); done();
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else fallback();
+  }
+  function attachCopy(pre){
+    if(pre.getAttribute('data-copy') === '1') return;
+    pre.setAttribute('data-copy', '1');
+    var wrap = document.createElement('div');
+    wrap.className = 'copy-wrap';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'copy-btn'; b.textContent = 'コピー';
+    b.addEventListener('click', function(){
+      copyText(pre.innerText, function(){
+        b.textContent = 'コピーしました';
+        setTimeout(function(){ b.textContent = 'コピー'; }, 1600);
+      });
+    });
+    wrap.appendChild(b);
+  }
+  function attachAll(){
+    var pres = document.querySelectorAll('pre');
+    for(var i=0;i<pres.length;i++) attachCopy(pres[i]);
+  }
+  attachAll();
+  if(window.MutationObserver && document.body){
+    new MutationObserver(function(){ attachAll(); })
+      .observe(document.body, {childList:true, subtree:true});
+  }
+})();
+</script>
+</body></html>

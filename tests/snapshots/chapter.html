@@ -1,0 +1,263 @@
+<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>第1章 始まり</title><style>
+*{box-sizing:border-box}
+body{font-family:'Segoe UI',sans-serif;margin:0;line-height:1.6;background:#f4f5f7;color:#222}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:280px;flex:0 0 280px;background:#17191d;color:#dfe3e8;padding:1em .8em;position:sticky;top:0;height:100vh;overflow-y:auto}
+.sidebar a{color:#dfe3e8;text-decoration:none}
+.brand{font-size:1.15em;font-weight:700;padding:.2em .4em .8em}
+.side-sec{font-size:.78em;color:#8b93a1;text-transform:uppercase;letter-spacing:.08em;margin:1em .4em .3em}
+.ws-item{display:block;padding:.45em .6em;border-radius:8px;margin:.15em 0}
+.ws-item:hover{background:#23262d}
+.ws-item.active{background:#2e6fdb;color:#fff}
+.ws-item .st{display:block;font-size:.75em;color:#9aa3af}
+.ws-item.active .st{color:#cfe2ff}
+.ch-item{display:flex;align-items:center;gap:.3em;padding:.3em .6em .3em 1.2em;border-radius:8px;font-size:.92em}
+.ch-item:hover{background:#23262d}
+.ch-item a{flex:1}
+.ch-del{background:transparent;border:none;color:#9aa3af;cursor:pointer;padding:.1em .35em;font-size:.9em;border-radius:6px}
+.ch-del:hover{background:#4a2323;color:#ff9a9a}
+.meter{background:#e8ebef;border-radius:6px;height:10px;margin:.3em 0;overflow:hidden}
+.meter>div{background:#2e6fdb;height:100%}
+.usage{font-size:.9em;color:#444}
+#nhToast{position:fixed;top:14px;right:14px;z-index:10000;background:#1e7e34;color:#fff;padding:.6em 1.1em;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);opacity:0;transform:translateY(-6px);transition:opacity .25s,transform .25s;pointer-events:none;max-width:80vw}
+#nhToast.show{opacity:1;transform:none}
+.muted{color:#777;font-size:.88em}
+.side-foot{margin-top:1.5em;padding:.6em .4em;border-top:1px solid #2a2e36;font-size:.85em;color:#9aa3af}
+.main{flex:1;padding:1.2em 1.6em;max-width:1000px}
+textarea{width:100%} input[type=text]{width:100%}
+.card{background:#fff;border:1px solid #dde1e6;border-radius:10px;padding:1em 1.2em;margin:1em 0;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.warn{border-color:#c33;background:#fff5f5}
+pre{white-space:pre-wrap;background:#f7f7f7;padding:1em;border-radius:8px}
+button{padding:.45em 1.1em;border:1px solid #2e6fdb;background:#2e6fdb;color:#fff;border-radius:8px;cursor:pointer}
+button:hover{background:#255cb8}
+button:disabled{opacity:.55;cursor:wait}
+button:disabled:hover{background:#2e6fdb}
+.copy-wrap{position:relative}
+.copy-btn{position:absolute;top:.45em;right:.45em;padding:.15em .7em;font-size:.8em;opacity:.85;z-index:2}
+.copy-btn:hover{opacity:1}
+.side-toggle{float:right;background:transparent;border:1px solid #3a3f47;color:#dfe3e8;padding:.05em .5em;font-size:.85rem;border-radius:6px}
+.layout.side-collapsed .sidebar{width:52px;flex:0 0 52px;padding:1em .35em;overflow-x:hidden}
+.layout.side-collapsed .sidebar .side-sec,
+.layout.side-collapsed .sidebar .ws-item,
+.layout.side-collapsed .sidebar .ch-item,
+.layout.side-collapsed .sidebar .side-foot{display:none}
+.layout.side-collapsed .brand{font-size:0;padding:.2em 0 .6em;text-align:center}
+.layout.side-collapsed .side-toggle{float:none}
+form.act{margin-top:.9em}
+form.act button{padding:.32em .95em}
+form.act span{display:block;margin-top:.3em;color:#444;font-size:.92em;line-height:1.55}
+.switch{position:relative;display:inline-block;width:46px;height:26px;vertical-align:middle;margin-right:.5em}
+.switch input{opacity:0;width:0;height:0}
+.switch .sl{position:absolute;inset:0;background:#bbb;border-radius:999px;transition:.2s;cursor:pointer}
+.switch .sl:before{content:'';position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked + .sl{background:#2e6fdb}
+.switch input:checked + .sl:before{transform:translateX(20px)}
+.row{margin:.5em 0}
+summary{cursor:pointer;font-weight:600}
+.steps{color:#555}
+h1{margin-top:.2em}
+@media (max-width:820px){
+  .layout{flex-direction:column;min-height:auto}
+  .sidebar{width:100%;flex:none;position:static;height:auto;overflow:visible;padding:.7em .8em}
+  .brand{padding-bottom:.3em}
+  .side-sec{margin:.6em .4em .2em}
+  .ws-item{display:inline-block;margin:.15em .2em;background:#23262d}
+  .ws-item.active{background:#2e6fdb}
+  .ch-item{padding-left:.6em}
+  .side-foot{margin-top:.8em}
+  .main{padding:.8em .7em;max-width:100%}
+  .card{padding:.8em .8em;margin:.7em 0}
+  h1{font-size:1.45em}
+  h2{font-size:1.2em}
+  input,textarea,select{font-size:16px}
+  button{max-width:100%}
+  pre{padding:.7em;font-size:.92em}
+  .steps{font-size:.9em}
+}
+</style></head><body><div class='layout'><div class='sidebar'>SIDEBAR</div><div class='main'><h1>第1章 始まり</h1>
+    <p><a href='/works/N'>← 作品ページ「テスト作品N」に戻る</a></p>
+    <div class='card'><h2>章概要</h2>
+    <form method='post' action='/chapters/N' data-toast='概要を保存しました'>
+    <div class='row'>タイトル<input type='text' name='title' value="始まり"></div>
+    <div class='row'>概要<textarea name='outline' rows='5'>概要1</textarea></div>
+    <button>概要を保存（承認）</button></form>
+    <form method='post' action='/chapters/N/outline_regen' class='act'>
+    <button>この章の概要だけ再生成</button>
+    <span>概要が途中で切れてしまった場合などに、この章の概要だけを作り直して上書きします（本文は変わりません）。</span></form>
+    <form method='post' action='/chapters/N/expand_plan' class='act'>
+    <button>この章の展開計画のみ生成</button>
+    <span>この章のみ、細概要・開始/終了状態・内容詳細（展開計画）を作ります（全章一括の「2.5 各章を展開」と同じ内容を1章だけ）。</span></form>
+    <form method='post' action='/chapters/N/expand_plan_design' class='act'>
+    <button>この章の展開計画・生成指示書再生成</button>
+    <span>この章の展開計画と生成指示書の両方を作り直します（本文は変わりません）。章概要を反映し直した後に、計画と指示書を新しい概要でそろえる用途です。</span></form>
+    <form method='post' action='/chapters/N/regen' class='act'>
+    <input type='hidden' name='with_state' value='0'>
+    <button>本文のみ（再）生成</button>
+    <span>本文だけを作り直します。終了状態・要約は今のまま保持します（状態チェーンは変わりません）。</span></form>
+    <form method='post' action='/chapters/N/regen' class='act'>
+    <button>本文＋状態（再）生成</button>
+    <span>本文に合わせて終了状態（状態チェーン）と要約も作り直します（従来の再生成）。</span></form>
+    <form method='post' action='/chapters/N/regen_full' class='act'>
+    <button>展開計画～終了状態まで自動再生成</button>
+    <span>この章の展開計画を作り直し、その計画で本文・終了状態（状態チェーン）・要約までを自動で一括再生成します。</span></form></div>
+    
+    <div class='card'><p>状態：<span id='ch-status-self' style='color:#9099a3;'>概要のみ</span> ／ 描写レベル：標準</p><form method='post' action='/chapters/N/erotic_level'><select name='level'><option value='-1' selected>作品既定（標準）</option><option value='0'>抑えめ</option><option value='1'>標準</option><option value='2'>強め</option><option value='3'>最強</option></select> <button>この章の描写レベルを変更</button></form><p><a href='/chapters/N/download'>この章をダウンロード（TXT・final優先）</a></p></div>
+    
+    <details class='card' open><summary>本文（2次修正） <span style='color:#1a7f37;font-weight:700'>（生成済み）</span>（4文字）</summary><pre>最終本文</pre></details>
+    <div id='dyn-live'></div>
+    
+    <div class='card'><h2>展開計画</h2><details><summary>詳細概要 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>章開始時の状態 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>章終了時の目標状態 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>章内容詳細 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>章終了時の状態 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>次章開始状態 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details><details><summary>終了状態 <span style='color:#888;font-weight:700'>（未生成）</span></summary><p class='muted'>まだ生成されていません。</p></details></div>
+    
+    
+    
+    <div class='card'><h2>修正要綱で再生成（2段階）</h2>
+    <form method='post' action='/chapters/N/revise_outline'>
+    <div class='row'>修正要綱（直したい点・盛り込む要素・避ける要素など）<textarea name='notes' rows='5' placeholder='例：灯台守の口調を資料どおり敬語に寄せる。手紙の伏線をもう一度置く。戦闘描写は短く。'></textarea></div>
+    <button>ステップ1：修正要綱から修正概要を作成</button></form>
+    <p>まず修正要綱に沿って章概要を作り直した「修正概要」を作成します。内容を確認・編集してよければ、ステップ2で本文を再生成してください。本文の再生成で本文・Think・終了状態・要約が作り直されます。2次修正済みの章では修正済み本文（final）が消え、1次出力の状態に戻ります。入力状態（前章までの状態）は変わりません。</p>
+    <div id='dyn-jobs'></div></div>
+    
+    
+<script>
+// 本文（1次出力）の折りたたみ状態を WEB セッション内で覚える：
+// 一度折りたたんだら、ほかの章でも折りたたんだ状態で始まる（開き直したらそちらを覚える）。
+(function(){
+  var KEY = 'nh:fold:draft';
+  var d = document.querySelector("details[data-fold='draft']");
+  if(!d) return;
+  try{
+    var v = sessionStorage.getItem(KEY);
+    if(v === 'closed') d.removeAttribute('open');
+    else if(v === 'open') d.setAttribute('open', '');
+  }catch(e){}
+  d.addEventListener('toggle', function(){
+    try{ sessionStorage.setItem(KEY, d.open ? 'open' : 'closed'); }catch(e){}
+  });
+})();
+</script>
+</div></div>
+<script>
+(function(){
+  function tick(){
+    fetch('/sidebar.json').then(function(r){ return r.json(); }).then(function(j){
+      var el = document.getElementById('dyn-side');
+      var html = (j.regions || {})['dyn-side'];
+      if(el && html && el.innerHTML !== html) el.innerHTML = html;
+      setTimeout(tick, 10000);
+    }).catch(function(){ setTimeout(tick, 15000); });
+  }
+  setTimeout(tick, 10000);
+})();
+</script>
+
+<script>
+// UI改善（Grok提案 Issue #2 の 1・2・4）：全ページ共通。
+// 1) フォーム二重押し防止：送信したらそのフォームのボタンを無効化し、
+//    押したボタンを「処理中…」にする。復帰は送信後の画面遷移（リロード）で
+//    自然に行われる。サーバー側でも enqueue が同一ジョブの重複を弾く。
+// 2) <pre> へのコピーボタン自動付与：逐次更新で差し替わった <pre> にも
+//    MutationObserver で追随する。LAN内 http では Clipboard API が
+//    使えない場合があるため execCommand へフォールバックする。
+// 4) サイドバーの折りたたみ：状態は localStorage に記憶する。
+(function(){
+  var layout = document.querySelector('.layout');
+  var sideBtn = document.getElementById('side-toggle');
+  function applySide(collapsed){
+    if(!layout) return;
+    if(collapsed) layout.classList.add('side-collapsed');
+    else layout.classList.remove('side-collapsed');
+    if(sideBtn){
+      sideBtn.textContent = collapsed ? '▶' : '◀';
+      sideBtn.title = collapsed ? 'サイドバーを広げる' : 'サイドバーを折りたたむ';
+    }
+  }
+  var collapsed = false;
+  try{ collapsed = localStorage.getItem('nh:sidebar') === 'collapsed'; }catch(e){}
+  applySide(collapsed);
+  if(sideBtn) sideBtn.addEventListener('click', function(){
+    collapsed = !collapsed;
+    try{ localStorage.setItem('nh:sidebar', collapsed ? 'collapsed' : 'open'); }catch(e){}
+    applySide(collapsed);
+  });
+
+  document.addEventListener('submit', function(e){
+    if(e.defaultPrevented) return;  // confirm() 等で中止された送信は対象外
+    var btns = e.target.querySelectorAll('button');
+    for(var i=0;i<btns.length;i++){
+      if(btns[i] === e.submitter) btns[i].textContent = '処理中…';
+      btns[i].disabled = true;
+    }
+  });
+
+  // 3) トースト通知（Issue #2 提案3の簡易版）：data-toast 属性のあるフォームの
+  //    送信時にメッセージを sessionStorage へ控え、303 リダイレクト後の
+  //    ページ読み込み時に右上へ3秒表示する。フル AJAX 化はせず、現行の
+  //    「送信→リダイレクト→再表示」の作りのまま「保存できた」ことを伝える。
+  function showToast(msg){
+    var t = document.getElementById('nhToast');
+    if(!t){
+      t = document.createElement('div');
+      t.id = 'nhToast';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function(){ t.classList.remove('show'); }, 3000);
+  }
+  try{
+    var pendingToast = sessionStorage.getItem('nh:toast');
+    if(pendingToast){
+      sessionStorage.removeItem('nh:toast');
+      showToast(pendingToast);
+    }
+  }catch(e){}
+  document.addEventListener('submit', function(e){
+    if(e.defaultPrevented) return;
+    var msg = e.target.getAttribute && e.target.getAttribute('data-toast');
+    if(msg){
+      try{ sessionStorage.setItem('nh:toast', msg); }catch(err){}
+    }
+  });
+
+  function copyText(text, done){
+    function fallback(){
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); }catch(e){}
+      document.body.removeChild(ta); done();
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else fallback();
+  }
+  function attachCopy(pre){
+    if(pre.getAttribute('data-copy') === '1') return;
+    pre.setAttribute('data-copy', '1');
+    var wrap = document.createElement('div');
+    wrap.className = 'copy-wrap';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'copy-btn'; b.textContent = 'コピー';
+    b.addEventListener('click', function(){
+      copyText(pre.innerText, function(){
+        b.textContent = 'コピーしました';
+        setTimeout(function(){ b.textContent = 'コピー'; }, 1600);
+      });
+    });
+    wrap.appendChild(b);
+  }
+  function attachAll(){
+    var pres = document.querySelectorAll('pre');
+    for(var i=0;i<pres.length;i++) attachCopy(pres[i]);
+  }
+  attachAll();
+  if(window.MutationObserver && document.body){
+    new MutationObserver(function(){ attachAll(); })
+      .observe(document.body, {childList:true, subtree:true});
+  }
+})();
+</script>
+</body></html>
