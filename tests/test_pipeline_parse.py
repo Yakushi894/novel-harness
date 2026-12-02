@@ -50,3 +50,75 @@ def test_fullwidth_digits():
     text = "第１章 始まり\n本文1の内容。\n\n第２章 続き\n本文2の内容。\n"
     p = pipeline.parse_outline_text(text)
     assert _nums(p) == [1, 2]
+
+
+# --- #9：正規化・見出しの表記ゆれ・「1.」形式の代替 -----------------------------
+
+def test_crlf_and_zero_width():
+    text = "第1章 始まり\r\n本文1の内容。\r\n\r\n第​2章 続き\r\n本文2の内容。\r\n"
+    p = pipeline.parse_outline_text(text)
+    assert _nums(p) == [1, 2]
+
+
+def test_bracket_headings():
+    text = "【第1章】始まり\n本文1の内容。\n\n【第2章】続き\n本文2の内容。\n"
+    p = pipeline.parse_outline_text(text)
+    assert _nums(p) == [1, 2]
+    assert p[0][1] == "始まり"
+
+
+def test_numbered_headings_adopted_when_count_matches():
+    text = "1. 始まり\n本文1の内容。\n2. 途中\n本文2の内容。\n3. 終わり\n本文3の内容。\n"
+    p = pipeline.parse_outline_text(text, expected=3)
+    assert _nums(p) == [1, 2, 3]
+    assert p[1][1] == "途中"
+
+
+def test_numbered_headings_rejected_when_count_differs():
+    text = "1. 始まり\n本文1の内容。\n2. 途中\n本文2の内容。\n3. 終わり\n本文3の内容。\n"
+    assert pipeline.parse_outline_text(text, expected=2) == []
+    assert pipeline.parse_outline_text(text) == []
+
+
+def test_numbered_list_in_body_not_split():
+    text = ("第1章 始まり\n1. 主人公が港へ行く\n2. 手紙を受け取る\n\n"
+            "第2章 続き\n本文2の内容。\n")
+    p = pipeline.parse_outline_text(text, expected=2)
+    assert _nums(p) == [1, 2]
+    assert "手紙を受け取る" in p[0][2]
+
+
+# --- #9：展開計画の見出しゆれ -------------------------------------------------
+
+def _plan_text(head_fmt):
+    parts = []
+    for name in ("詳細概要", "章開始時の状態", "章終了時の目標状態",
+                 "章内容詳細", "章終了時の状態", "次章開始状態"):
+        parts.append(head_fmt.format(name=name) + f"\n{name}の本文。")
+    return "\n\n".join(parts)
+
+
+def test_plan_fullwidth_hash():
+    s = pipeline.parse_plan(_plan_text("＃＃ {name}"))
+    assert s["章内容詳細"] == "章内容詳細の本文。"
+    assert s["章終了時の状態"] == "章終了時の状態の本文。"
+
+
+def test_plan_bracket_and_colon_headings():
+    s = pipeline.parse_plan(_plan_text("【{name}】"))
+    assert s["章内容詳細"] == "章内容詳細の本文。"
+    s = pipeline.parse_plan(_plan_text("{name}："))
+    assert s["章終了時の状態"] == "章終了時の状態の本文。"
+
+
+def test_plan_fuzzy_heading():
+    text = _plan_text("## {name}").replace("## 章終了時の状態", "## 章終了時の状熊")
+    s = pipeline.parse_plan(text)
+    assert s["章終了時の状態"] == "章終了時の状態の本文。"
+
+
+def test_plan_unknown_heading_folded_into_body():
+    text = "## 章内容詳細\n内容の文。\n\n## 小見出し\n小見出しの文。\n\n## 章終了時の状態\n状態の文。\n"
+    s = pipeline.parse_plan(text)
+    assert "小見出しの文" in s["章内容詳細"]
+    assert s["章終了時の状態"] == "状態の文。"

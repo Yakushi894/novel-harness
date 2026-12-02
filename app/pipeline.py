@@ -794,28 +794,57 @@ def _kanji_to_int(s):
     return None
 
 
-def parse_outline_text(text):
+_PARSE_ZW = {ord(c): None for c in "\u200b\u200c\u200d\ufeff"}
+_PARSE_FW_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+
+def _normalize_parse_text(text):
+    """パース前の正規化（#9）：改行の統一・ゼロ幅文字の除去・全角数字の半角化。
+
+    見出し検出の取りこぼしを減らすためのもので、パースに使う写しにだけ適用する。
+    """
+    t = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return t.translate(_PARSE_ZW).translate(_PARSE_FW_DIGITS)
+
+
+def parser_retry_enabled():
+    """形式崩れの自動再プロンプト（#9 第2段）の ON/OFF。既定 ON。"""
+    return db.get_setting("parser_retry", "1") != "0"
+
+
+def parse_outline_text(text, expected=None):
     """概要テキストから (章番号, タイトル, 本文) を抽出する。形式の揺れに強くする。
 
     見出しは「行頭の第N章 タイトル」に限定する（markdown の # や字下げは許容）。
     本文中に現れる「第N章」への言及で章が割れて概要が化けるのを防ぐため。
     漢数字（第十章など）は先に数字へ正規化し、数字表記と混在しても
     取りこぼさない（従来は数字表記が1つでもあると漢数字の章を落としていた）。
+    【第N章】の括弧つき見出しも許容する。「1. タイトル」形式は、第N章の
+    見出しが1つも無く、見つかった番号が 1..expected と完全一致する場合
+    だけ採用する（本文中の番号付き箇条書きを章と誤認しないため・#9）。
     """
-    text = text or ""
+    text = _normalize_parse_text(text)
 
     def _sub(m):
         n = _kanji_to_int(m.group(1))
         return f"第{n}章" if n else m.group(0)
 
     t = re.sub(r"第([一二三四五六七八九十]+)章", _sub, text)
-    heads = list(re.finditer(r"^[ \t#＃>]*第(\d+)章[ 　:：]*(.*?)[ \t]*$", t, flags=re.M))
+    heads = list(re.finditer(r"^[ \t#＃>]*【?第(\d+)章】?[ 　:：]*(.*?)[ \t]*$", t, flags=re.M))
     if heads:
         out = []
         for i, h in enumerate(heads):
             end = heads[i + 1].start() if i + 1 < len(heads) else len(t)
             out.append((h.group(1), h.group(2).strip("* 　"), t[h.end():end].strip()))
         return out
+    if expected:
+        nheads = list(re.finditer(r"^(\d+)[.．][ 　]+(.+?)[ \t]*$", t, flags=re.M))
+        if [int(h.group(1)) for h in nheads] == list(range(1, expected + 1)):
+            out = []
+            for i, h in enumerate(nheads):
+                end = nheads[i + 1].start() if i + 1 < len(nheads) else len(t)
+                out.append((h.group(1), h.group(2).strip("* 　"), t[h.end():end].strip()))
+            return out
     # 行頭見出しが無い形式向けの従来フォールバック
     found = re.findall(r"第(\d+)章[ 　]*(.*?)\n(.*?)(?=第\d+章|\Z)", t, re.S)
     if found:
@@ -846,22 +875,29 @@ def do_outline(job, work):
         "auto", prompts.OUTLINE_SYSTEM + sys_note(work), user,
         max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
         temperature=temperature(), phase="章概要を作成中")
-    found = parse_outline_text(text)
-    if not found:
-        # モデルが短く打ち切る・形式を崩すことがある。生出力を残し、形式を
-        # 明示して1回だけ自動リトライする。
+    expected_n = None
+    if (work.get("mode") or "switch") != "single":
+        expected_n = int(work.get("num_chapters") or 0) or None
+    found = parse_outline_text(text, expected=expected_n)
+    # 形式が崩れて読めない場合は、形式を指定して再プロンプトする（#9 第2段、
+    # 最大2回）。不足分の補完と合わせて回復系の呼び出しは合計3回までとし、
+    # ここで一元管理する（Claude の指摘）。設定 parser_retry=0 で無効化できる。
+    recovery = 0
+    while not found and parser_retry_enabled() and recovery < 2:
+        recovery += 1
         save_artifact(work, None, "log", "outline_failed.txt", text)
+        heads = "\n".join(f"第{n}章 タイトル" for n in range(1, (expected_n or 1) + 1))
         retry_user = (user + "\n\n【重要】前回の出力は形式が崩れて読み取れませんでした。"
-                      "前置きや説明は書かず、必ず「第1章 タイトル」の見出し行で始め、"
-                      "全章を同じ形式で列挙してください。")
+                      "前置きや説明は一切書かず、必ず次の見出しをこの順序で使って、"
+                      "全章を同じ形式で列挙してください。\n" + heads)
         text = llm.chat(
             "auto", prompts.OUTLINE_SYSTEM + sys_note(work), retry_user,
             max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
-            temperature=temperature(), phase="章概要を作成中（再試行）")
-        found = parse_outline_text(text)
-        if not found:
-            save_artifact(work, None, "log", "outline_failed.txt", text)
-            raise RuntimeError("概要のパースに失敗しました（自動リトライ1回でも読み取れず。モデルの生出力を成果物のログに保存しました）")
+            temperature=temperature(), phase=f"章概要を作成中（再試行{recovery}）")
+        found = parse_outline_text(text, expected=expected_n)
+    if not found:
+        save_artifact(work, None, "log", "outline_failed.txt", text)
+        raise RuntimeError(f"概要のパースに失敗しました（自動リトライ{recovery}回でも読み取れず。モデルの生出力を成果物のログに保存しました）")
     if (work.get("mode") or "switch") == "single":
         found = [(1, found[0][1], found[0][2])]  # 単章モードは最初の1章だけに絞る
     # 章番号を正規化する：モデルが目次と本編で同じ章を二重に出したり第0章を
@@ -884,7 +920,8 @@ def do_outline(job, work):
     if (work.get("mode") or "switch") != "single":
         expected = int(work.get("num_chapters") or 0)
         missing = [n for n in range(1, expected + 1) if n not in by_num]
-        if missing:
+        if missing and recovery < 3:
+            recovery += 1
             have = "\n\n".join(f"第{n}章 {by_num[n][0]}\n{by_num[n][1]}" for n in sorted(by_num))
             repair_user = (user + "\n\n【不足分の補完】前回の出力では次の章の概要が読み取れませんでした："
                            + "、".join(f"第{n}章" for n in missing)
@@ -902,8 +939,10 @@ def do_outline(job, work):
             missing = [n for n in range(1, expected + 1) if n not in by_num]
             if missing:
                 save_artifact(work, None, "log", "outline_partial.txt", text2)
-                add_notice(work, f"第{'・'.join(str(n) for n in missing)}章の概要が生成できませんでした。"
-                                 "お手数ですが「次章の内容」を再実行してください。")
+        if missing:
+            # 回復の上限に達して補完できなかった場合も、無言で欠かさない
+            add_notice(work, f"第{'・'.join(str(n) for n in missing)}章の概要が生成できませんでした。"
+                             "お手数ですが「次章の内容」を再実行してください。")
     _write_phase(work["id"], "章概要を保存中", "")
     try:
         db.run("DELETE FROM chapters WHERE work_id=? AND number>=1", (work["id"],))
@@ -923,6 +962,31 @@ def do_outline(job, work):
 PLAN_SECTIONS = ["詳細概要", "章開始時の状態", "章終了時の目標状態", "章内容詳細", "章終了時の状態", "次章開始状態", "終了状態"]
 # 追加指定つき再生成（do_regen_plan）が作り直す節（他は既存を保持する）
 PLAN_REGEN_SECTIONS = ("章内容詳細", "章終了時の状態", "次章開始状態", "終了状態")
+# 展開計画のプロンプトが要求する節（「終了状態」は旧形式の互換用で要求しない）
+PLAN_PROMPT_SECTIONS = ["詳細概要", "章開始時の状態", "章終了時の目標状態", "章内容詳細", "章終了時の状態", "次章開始状態"]
+
+
+def _plan_section_name(head):
+    """節の見出し行を PLAN_SECTIONS の名前に解決する（#9）。解決できなければ None。
+
+    【】の括弧・末尾のコロン・前後の空白を許容し、完全一致しない場合は
+    編集距離1以内の候補が1つだけのときに限り表記ゆれとして採用する。
+    """
+    key = (head or "").strip().strip("【】").strip().rstrip("：:").strip()
+    if key in PLAN_SECTIONS:
+        return key
+    cands = [name for name in PLAN_SECTIONS if _edit_distance_le1(key, name)]
+    return cands[0] if len(cands) == 1 else None
+
+
+def _plan_bare_headings(t):
+    """「## 」の無い節見出し行（【節名】や「節名：」だけの行）を ## 形式にそろえる（#9）。"""
+    out = []
+    for line in t.split("\n"):
+        s = line.strip()
+        name = _plan_section_name(s) if s and not s.startswith("#") else None
+        out.append(f"## {name}" if name else line)
+    return "\n".join(out)
 
 
 def parse_plan(text):
@@ -932,16 +996,19 @@ def parse_plan(text):
     埋め込まれた場合の小見出し（## 物語の現在位置、## 登場人物の状態 など）
     なので、節の区切りではなく現在の節の本文として戻す。戻さないと
     「章終了時の状態」が冒頭の「# 現在の状態」だけで切れてしまう。
+    見出しの表記ゆれ（全角の ＃＃・【】括弧・末尾コロン・1文字の誤字）は
+    _plan_section_name で吸収する（#9）。
     """
+    t = _plan_bare_headings(_normalize_parse_text(text))
     sections = {}
     current = None
-    for p in re.split(r"^##\s*", text or "", flags=re.M):
+    for p in re.split(r"^(?:##|＃＃)\s*", t, flags=re.M):
         if not p.strip():
             continue
         head, _, body = p.partition("\n")
-        head = head.strip()
-        if head in PLAN_SECTIONS:
-            current = head
+        name = _plan_section_name(head)
+        if name:
+            current = name
             sections[current] = body.strip()
         elif current:
             sections[current] = (sections[current] + "\n## " + p.strip()).strip()
@@ -1140,19 +1207,41 @@ def _expand_one_plan(work, ch, chapters):
     開始状態は plan_start_state（前章の計画の終了状態→状態チェーン→初期状態の
     順で引く）を使うため、全章連鎖生成と単独生成で同じ結果になる。
     """
+    user = prompts.PLAN_EXPAND_USER.format(
+        settings=settings_text(work), outlines=outlines_text(work),
+        number=ch["number"], title=ch["title"], outline=ch["outline"],
+        start_state=plan_start_state(work, ch, chapters),
+        final_note=_final_note(work, ch, chapters), notes_block="")
     text = llm.chat(
-        "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work, ch),
-        prompts.PLAN_EXPAND_USER.format(
-            settings=settings_text(work), outlines=outlines_text(work),
-            number=ch["number"], title=ch["title"], outline=ch["outline"],
-            start_state=plan_start_state(work, ch, chapters),
-            final_note=_final_note(work, ch, chapters), notes_block=""),
+        "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work, ch), user,
         max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
         temperature=temperature(), phase=f"第{ch['number']}章 展開計画を作成中")
     sections = parse_plan(text)
+    # 必須の節（章内容詳細・章終了時の状態）が読めない場合は、形式を指定して
+    # 再プロンプトする（#9 第2段、最大2回。設定 parser_retry=0 で無効化できる）
+    recovery = 0
+    while (not sections.get("章内容詳細") or not sections.get("章終了時の状態")) \
+            and parser_retry_enabled() and recovery < 2:
+        recovery += 1
+        save_artifact(work, ch, "log", f"ch{ch['number']:03d}_plan_failed.txt", text)
+        heads = "\n".join(f"## {name}" for name in PLAN_PROMPT_SECTIONS)
+        text = llm.chat(
+            "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work, ch),
+            user + "\n\n【重要】前回の出力は形式が崩れて読み取れませんでした。"
+                   "前置きや説明は一切書かず、必ず次の見出しをこの順序で使ってください。\n" + heads,
+            max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
+            temperature=temperature(),
+            phase=f"第{ch['number']}章 展開計画を作成中（再試行{recovery}）")
+        sections = parse_plan(text)
     if not sections.get("章内容詳細") or not sections.get("章終了時の状態"):
         save_artifact(work, ch, "log", f"ch{ch['number']:03d}_plan_failed.txt", text)
-        raise RuntimeError(f"第{ch['number']}章の展開計画のパースに失敗しました（モデルの生出力を成果物のログに保存しました）")
+        raise RuntimeError(f"第{ch['number']}章の展開計画のパースに失敗しました（自動リトライ{recovery}回。モデルの生出力を成果物のログに保存しました）")
+    # 必須でない節の欠落は失敗にせず、欠落を明示して続行する（#9：部分成功）
+    missing = [name for name in PLAN_PROMPT_SECTIONS
+               if not (sections.get(name) or "").strip()]
+    if missing:
+        add_notice(work, f"第{ch['number']}章の展開計画で次の節が生成できませんでした："
+                         f"{'・'.join(missing)}（生成できた節で続行します）")
     sections = _ensure_final_state(work, ch, chapters, sections)
     _save_plan(work, ch, sections)
 
