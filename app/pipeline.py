@@ -250,12 +250,12 @@ def save_partial(work, ch, label, body, think):
     bp, tp = _partial_files(work, ch)
     for path, text in ((bp, body), (tp, think)):
         write_text_atomic(path, text)
-    db.set_setting("live:work_id", str(work["id"]))
-    db.set_setting("live:chapter", str(ch["number"]))
-    db.set_setting("live:label", label)
-    db.set_setting("live:body_chars", str(len(body or "")))
-    db.set_setting("live:think_chars", str(len(think or "")))
-    db.set_setting("live:at", str(time.time()))
+    db.set_live("live:work_id", str(work["id"]))
+    db.set_live("live:chapter", str(ch["number"]))
+    db.set_live("live:label", label)
+    db.set_live("live:body_chars", str(len(body or "")))
+    db.set_live("live:think_chars", str(len(think or "")))
+    db.set_live("live:at", str(time.time()))
 
 
 def read_partial(work, ch):
@@ -271,8 +271,8 @@ def clear_partial(work, ch):
             os.remove(path)
         except OSError:
             pass
-    if db.get_setting("live:work_id", "") == str(work["id"]) \
-            and db.get_setting("live:chapter", "") == str(ch["number"]):
+    if db.get_live("live:work_id", "") == str(work["id"]) \
+            and db.get_live("live:chapter", "") == str(ch["number"]):
         for k in ("live:work_id", "live:chapter", "live:label",
                   "live:body_chars", "live:think_chars", "live:at"):
             db.set_setting(k, "")
@@ -1954,17 +1954,9 @@ def add_notice(work, body):
            (work["id"], body, db.now()))
 
 
-# お知らせ用の工程名（main.JOB_LABELS と同内容。pipeline から main は import できない）
-NOTICE_JOB_LABELS = {"analyze": "初期文書解析", "outline": "各章概要の生成",
-                     "expand_plans": "各章を展開", "expand_plan_one": "展開計画の生成（この章のみ）",
-                     "plan_design": "展開計画・生成指示書の再生成（この章のみ）",
-                     "regen_plan": "展開計画の再生成", "generate_chapters": "本文生成（1次出力）",
-                     "generate_thread": "章ごとスレッド生成", "revise_all": "2次修正",
-                     "regen_chapter": "本文の再生成", "regen_full": "展開計画～終了状態まで自動再生成",
-                     "revise_outline": "修正概要の作成", "revise_more": "修正概要への追記＋本文の再生成",
-                     "revise_append": "修正概要への追記（概要のみ）", "outline_chapter": "概要の再生成",
-                     "search_term": "キャラクター検索", "term_check": "用語チェック",
-                     "final_check": "最終チェック", "range_generate": "範囲指定の生成"}
+# お知らせ用の工程名は jobs_meta が正本（#8。range_generate の文言は
+# 画面側「範囲指定の生成（概要＋本文）」に統一した）
+from jobs_meta import NOTICE_JOB_LABELS
 
 
 def _retry_notice_text(attempt, total, wait_s, chars, phase):
@@ -2390,9 +2382,9 @@ def _cancelled(job):
 
 def _write_phase(wid, label, state):
     """現在の処理フェーズを live 設定へ書く（画面表示用、llm.PHASE_SINK）。"""
-    db.set_setting(f"live:phase:{wid}", label)
-    db.set_setting(f"live:phase_state:{wid}", state)
-    db.set_setting(f"live:phase_at:{wid}", str(int(time.time())))
+    db.set_live(f"live:phase:{wid}", label)
+    db.set_live(f"live:phase_state:{wid}", state)
+    db.set_live(f"live:phase_at:{wid}", str(int(time.time())))
 
 
 llm.PHASE_SINK = _write_phase
@@ -2423,16 +2415,16 @@ def _usage_sink_for(job_id):
         # サイドバー表示用：直近の呼び出しのコンテキスト量と処理速度を全体にも残す
         try:
             if isinstance(rec.get("prompt_tokens"), int):
-                db.set_setting("live:prompt_tokens", str(rec["prompt_tokens"]))
+                db.set_live("live:prompt_tokens", str(rec["prompt_tokens"]))
             if isinstance(rec.get("completion_tokens"), int):
-                db.set_setting("live:completion_tokens", str(rec["completion_tokens"]))
+                db.set_live("live:completion_tokens", str(rec["completion_tokens"]))
             if isinstance(rec.get("prefill_tps"), (int, float)):
-                db.set_setting("live:prefill_tps", f"{rec['prefill_tps']:.1f}")
+                db.set_live("live:prefill_tps", f"{rec['prefill_tps']:.1f}")
             if isinstance(rec.get("decode_tps"), (int, float)):
-                db.set_setting("live:decode_tps", f"{rec['decode_tps']:.1f}")
+                db.set_live("live:decode_tps", f"{rec['decode_tps']:.1f}")
             if rec.get("model"):
-                db.set_setting("live:model", str(rec["model"]))
-            db.set_setting("live:call_at", str(time.time()))
+                db.set_live("live:model", str(rec["model"]))
+            db.set_live("live:call_at", str(time.time()))
         except Exception:
             pass
     return sink
@@ -2491,7 +2483,7 @@ def worker_loop():
                 traceback.print_exc()
                 err = str(e)
                 if work:
-                    ph = db.get_setting(f"live:phase:{work['id']}", "")
+                    ph = db.get_live(f"live:phase:{work['id']}", "")
                     if ph:
                         err = f"{err}【発生箇所：{ph}】"
                 db.run("UPDATE jobs SET status='failed', error=?, updated_at=? WHERE id=?",
@@ -2516,7 +2508,7 @@ def worker_loop():
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",
                                 f"live:phase_at:{work['id']}"):
-                        db.set_setting(key, "")
+                        db.set_live(key, "")
         except Exception:
             # ワーカースレッド自体は絶対に落とさない（ジョブが running のまま固まる事故を防ぐ）
             traceback.print_exc()

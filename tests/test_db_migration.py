@@ -59,7 +59,7 @@ def test_init_db_migrates_old_schema(tmp_path, monkeypatch):
     idx = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='index'")}
     conn.close()
-    assert ver == db.SCHEMA_VERSION == 1  # 旧 DB も版1へ上がる（#12）
+    assert ver == db.SCHEMA_VERSION == 2  # 旧 DB も現行版へ上がる（#12・版2は #8）
     assert {"idx_artifacts_lookup", "idx_jobs_status", "idx_jobs_work_status"} <= idx
     for col in ("fanfic", "mode", "min_chars", "web_search", "continuation", "erotic_level"):
         assert col in wcols, col
@@ -76,9 +76,9 @@ def test_fresh_db_gets_schema_version(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(fresh))
     db.init_db()
     conn = sqlite3.connect(fresh)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     conn.close()
-    assert db.DB_VERSION == 1
+    assert db.DB_VERSION == 2
     assert db.SCHEMA_TOO_NEW is False
 
 
@@ -137,3 +137,35 @@ def test_foreign_keys_enforced():
     import pytest
     with pytest.raises(sqlite3.IntegrityError):
         db.run("INSERT INTO chapters(work_id, number) VALUES(999999, 1)")
+
+
+def test_migrate_v2_moves_live_keys(tmp_path, monkeypatch):
+    """版2：settings の live:* が live_state 表へ移り、通常設定は残る（#8）。"""
+    path = tmp_path / "v1.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("INSERT INTO settings VALUES('live:phase:1', '本文を生成中')")
+    conn.execute("INSERT INTO settings VALUES('live:body_chars', '1234')")
+    conn.execute("INSERT INTO settings VALUES('ctx_window', '262144')")
+    conn.execute("PRAGMA user_version=1")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    db.init_db()
+
+    conn = sqlite3.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    live = dict(conn.execute("SELECT key, value FROM live_state").fetchall())
+    assert live == {"live:phase:1": "本文を生成中", "live:body_chars": "1234"}
+    rest = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    assert rest == {"ctx_window": "262144"}
+    conn.close()
+
+
+def test_live_accessors_roundtrip():
+    db.set_live("live:test:roundtrip", "値")
+    assert db.get_live("live:test:roundtrip") == "値"
+    assert db.get_live("live:test:absent", "既定") == "既定"
+    # 設定テーブル側には書かれていない
+    assert db.get_setting("live:test:roundtrip", "") == ""

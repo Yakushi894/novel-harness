@@ -10,7 +10,7 @@ DB_PATH = os.environ.get("DB_PATH", "/data/harness.db")
 _lock = threading.Lock()
 
 # スキーマの版管理（#12）。DB 側の版は PRAGMA user_version に記録する。
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_VERSION = 0          # init_db が読んだ実際の版
 SCHEMA_TOO_NEW = False  # DB の版がアプリより新しい（移行もワーカーも止める）
 
@@ -126,7 +126,21 @@ def _migrate_v1(c):
               "ON jobs(work_id, status)")
 
 
-MIGRATIONS = [(1, _migrate_v1)]
+def _migrate_v2(c):
+    """版2：live:* の揮発状態を設定テーブルから live_state 表へ分離する（#8）。
+
+    生成中の逐次状態（live:phase:* や live:body_chars 等）は設定とは性質が
+    違い、混ざっていると設定のバックアップ・棚卸しの邪魔になる。移行は
+    行をそのまま移し、settings 側の live:* は削除する。
+    """
+    c.execute("CREATE TABLE IF NOT EXISTS live_state "
+              "(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+    c.execute("INSERT OR REPLACE INTO live_state(key, value) "
+              "SELECT key, value FROM settings WHERE key LIKE 'live:%'")
+    c.execute("DELETE FROM settings WHERE key LIKE 'live:%'")
+
+
+MIGRATIONS = [(1, _migrate_v1), (2, _migrate_v2)]
 
 
 def init_db():
@@ -194,6 +208,17 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str):
     run("INSERT INTO settings(key, value) VALUES(?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def get_live(key: str, default: str = "") -> str:
+    """揮発状態（live:*）の読み取り（#8：live_state 表。版2移行後に使う）。"""
+    row = one("SELECT value FROM live_state WHERE key=?", (key,))
+    return row["value"] if row else default
+
+
+def set_live(key: str, value: str):
+    run("INSERT INTO live_state(key, value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
 
 def get_int_setting(key: str, default: int) -> int:

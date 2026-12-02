@@ -28,9 +28,19 @@ import llm
 import pipeline
 
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
-app = FastAPI(title="novel-harness")
+from contextlib import asynccontextmanager
 
-APP_VERSION = "1.94"
+
+@asynccontextmanager
+async def _lifespan(_app):
+    # 起動処理は従来の _startup のまま（#8：on_event から lifespan へ移行）
+    _startup()
+    yield
+
+
+app = FastAPI(title="novel-harness", lifespan=_lifespan)
+
+APP_VERSION = "1.95"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -192,12 +202,12 @@ PHASE_STATE_LABEL = {"prefill": "読み込み中", "gen": "生成中", "wait": "
 
 def _phase_text(work_id) -> str:
     """その作品の現在の処理フェーズ表示（例：第3章 本文を生成中・読み込み中（25秒））。"""
-    label = db.get_setting(f"live:phase:{work_id}", "")
+    label = db.get_live(f"live:phase:{work_id}", "")
     if not label:
         return ""
-    state = PHASE_STATE_LABEL.get(db.get_setting(f"live:phase_state:{work_id}", ""), "")
+    state = PHASE_STATE_LABEL.get(db.get_live(f"live:phase_state:{work_id}", ""), "")
     elapsed = ""
-    at = db.get_setting(f"live:phase_at:{work_id}", "")
+    at = db.get_live(f"live:phase_at:{work_id}", "")
     if at:
         try:
             elapsed = f"（{fmt_dur(int(time.time()) - int(float(at)))}）"
@@ -232,12 +242,12 @@ def _sidebar_status() -> str:
     数値（前回の残り）を現在値のように見せないため出さず、最終更新だけを出す。"""
     try:
         import time as _time
-        pt = int(db.get_setting("live:prompt_tokens", "") or 0)
-        ct = int(db.get_setting("live:completion_tokens", "") or 0)
+        pt = int(db.get_live("live:prompt_tokens", "") or 0)
+        ct = int(db.get_live("live:completion_tokens", "") or 0)
         ctx = pipeline.ctx_window()
         fill = min(100, round((pt + ct) / ctx * 100)) if ctx and (pt + ct) else 0
-        pre = db.get_setting("live:prefill_tps", "")
-        dec = db.get_setting("live:decode_tps", "")
+        pre = db.get_live("live:prefill_tps", "")
+        dec = db.get_live("live:decode_tps", "")
         html = "<div style='margin-top:.6em'>"
         run = db.one("SELECT work_id FROM jobs WHERE status='running' ORDER BY id LIMIT 1")
         if run:
@@ -274,8 +284,8 @@ def _sidebar_status() -> str:
             html += (
                 f"<div>GPU プリフィル：{_fmt_tps(pre)} tok/s</div>"
                 f"<div>GPU デコード：{_fmt_tps(dec)} tok/s</div>")
-        at = db.get_setting("live:at", "")
-        if at and _time.time() - float(at) < 180 and db.get_setting("live:label", ""):
+        at = db.get_live("live:at", "")
+        if at and _time.time() - float(at) < 180 and db.get_live("live:label", ""):
             html += (
                 f"<div style='margin-top:.4em;color:#e8b34b'>● 生成中：第{esc(db.get_setting('live:chapter', ''))}章"
                 f"（{esc(db.get_setting('live:label', ''))}）<br>"
@@ -1088,19 +1098,9 @@ def _jobs_html(w, jobs) -> str:
     return rows or "<p>なし</p>"
 
 
-JOB_LABELS = {"analyze": "初期文書解析", "outline": "各章概要の生成",
-              "expand_plans": "各章を展開", "expand_plan_one": "展開計画の生成（この章のみ）",
-              "plan_design": "展開計画・生成指示書の再生成（この章のみ）",
-              "regen_plan": "展開計画の再生成", "generate_chapters": "本文生成（1次出力）",
-              "generate_thread": "章ごとスレッド生成", "revise_all": "2次修正",
-              "regen_chapter": "本文の再生成", "regen_state": "終了状態の再生成",
-              "regen_full": "展開計画～終了状態まで自動再生成",
-              "revise_outline": "修正概要の作成",
-              "revise_more": "修正概要への追記＋本文の再生成",
-              "revise_append": "修正概要への追記（概要のみ）",
-              "outline_chapter": "概要の再生成", "search_term": "キャラクター検索",
-              "term_check": "用語チェック", "final_check": "最終チェック",
-              "range_generate": "範囲指定の生成（概要＋本文）"}
+# ジョブ種別の表示名は jobs_meta が正本（#8）。履歴専用の regen_state を
+# 含む全種別を JOB_LABELS として使う
+from jobs_meta import ALL_JOB_LABELS as JOB_LABELS
 
 
 def _peek_text(work, ch):
@@ -1172,8 +1172,8 @@ def _current_work_html(w) -> str:
         cid = payload.get("chapter_id")
         if cid:
             return next((c for c in chapters if c["id"] == cid), None)
-        if db.get_setting("live:work_id", "") == str(w["id"]):
-            num = db.get_setting("live:chapter", "")
+        if db.get_live("live:work_id", "") == str(w["id"]):
+            num = db.get_live("live:chapter", "")
             if num.isdigit():
                 return next((c for c in chapters if c["number"] == int(num)), None)
         return None
@@ -1205,7 +1205,7 @@ def _current_work_html(w) -> str:
             head = f"<p>待機中：{esc(label)}{('（' + ch_note + '）') if ch_note else ''} の開始待ちです。</p>"
         else:
             dur = fmt_dur(time.time() - j["created_at"])
-            live_label = db.get_setting("live:label", "") if db.get_setting("live:work_id", "") == str(w["id"]) else ""
+            live_label = db.get_live("live:label", "") if db.get_live("live:work_id", "") == str(w["id"]) else ""
             head = (f"<p><b style='color:#b97d1a'>● 作業中</b>：{esc(label)}"
                     f"{('（' + ch_note + ('・' + esc(live_label) if live_label else '') + '）') if ch_note else ''}"
                     f" ― 開始から {dur}</p>")
@@ -1286,15 +1286,7 @@ def _chapter_live_html(w, ch) -> str:
             f"<pre>{esc(partial_body)}</pre>{live_think}</div>")
 
 
-CHAPTER_JOB_LABELS = {"regen_chapter": "本文の再生成", "regen_state": "終了状態の再生成",
-                      "regen_full": "展開計画～終了状態まで自動再生成",
-                      "revise_outline": "修正概要の作成",
-                      "revise_more": "修正概要への追記＋本文の再生成",
-                      "revise_append": "修正概要への追記（概要のみ）",
-                      "expand_plan_one": "展開計画の生成（この章のみ）",
-                      "plan_design": "展開計画・生成指示書の再生成（この章のみ）",
-                      "outline_chapter": "概要の再生成"}
-CHAPTER_JOB_KINDS = tuple(CHAPTER_JOB_LABELS)
+from jobs_meta import CHAPTER_JOB_LABELS, CHAPTER_JOB_KINDS
 
 
 def _chapter_jobs_html(jobs, by_id=None) -> str:
@@ -2854,7 +2846,6 @@ async def restore_upload(file: UploadFile = File(...)):
     return page("復元完了", body)
 
 
-@app.on_event("startup")
 def _startup():
     db.init_db()
     if db.SCHEMA_TOO_NEW:

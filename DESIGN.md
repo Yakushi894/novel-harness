@@ -1054,3 +1054,13 @@ Issue #6（推論サーバーの一時的な通信断でジョブを即失敗に
 - **お知らせ**：USAGE_SINK と同方式のグローバルフック `llm.RETRY_NOTICE`（pipeline がジョブごとに設定）で「（attempt/max、切断までに約N文字受信、W秒後に再試行）」をお知らせに出す。
 - **接続タイムアウトの分離**：httpx のタイムアウトは `httpx.Timeout(全体, connect=10.0)` とし、接続失敗だけ短く切って再試行へ早く進める（ストリーミング・一括受信の両方）。
 - テスト：`tests/test_llm_retry.py` を新設（接続失敗・503 は再試行／400・タイムアウト・ループは再試行しない／途中切断は受信文字数つきで再試行／上限で打ち切り／待機中の取消／途中切断時の usage 報告）。自動テストは合計98件。
+
+## 113. v1.95 更新（2026-12-02）
+
+Issue #8（保守性の改善）の項目1・2・3・5を実施した（項目4＝llm グローバル状態の contextvars 化は #6 完了後に分離していたもので、次版で実施する）。
+
+- **項目1（表示名の正本化）**：新モジュール `app/jobs_meta.py` に `JOB_LABELS`（現行20種別から履歴専用を除く19）・`HISTORY_JOB_LABELS`（廃止済みの regen_state。履歴表示専用と明示）・`ALL_JOB_LABELS`・`NOTICE_JOB_LABELS`・`CHAPTER_JOB_LABELS`／`CHAPTER_JOB_KINDS` を集約。main と pipeline の重複定義を廃し、両方とも jobs_meta から import する。`range_generate` のお知らせ文言は画面側「範囲指定の生成（概要＋本文）」に統一した。整合は `tests/test_jobs_meta.py` が両方向で担保する（HANDLERS のキー集合＝JOB_LABELS、履歴専用は現行と重ならない、章別ラベルは正本と一致）。
+- **項目2（live 状態の分離）**：スキーマ版2の移行で `live_state` テーブルを新設し、settings の `live:*` 行を移して削除した。全ての読み書きを `db.get_live`／`db.set_live` に切替（save_partial・フェーズ表示・usage のライブ統計・ワーカーの後片付けを含む）。旧バックアップ（版1 DB）を復元しても起動時移行で自動的に版2へ上がる。
+- **項目3（lifespan 化）**：`@app.on_event("startup")` を廃し、FastAPI の lifespan ハンドラから従来の `_startup()` を呼ぶ形にした（起動処理の中身は不変）。
+- **項目5（AI_SPEC）**：先頭の版表記を現行へ是正し、§4.5 にリリース前チェックリストを追加した。
+- テスト：test_jobs_meta.py（4件）と版2移行テスト（2件）を追加。版管理テストの期待版も2へ更新。自動テストは合計104件。
