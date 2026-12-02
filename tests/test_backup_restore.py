@@ -206,3 +206,71 @@ def test_restore_continues_when_works_write_fails(tmp_path):
                 shutil.rmtree(p, ignore_errors=True)
             elif os.path.exists(p):
                 os.remove(p)
+
+
+def _broken_deflate_entry(members: dict, broken_name: str) -> bytes:
+    """broken_name の deflate ストリーム先頭を壊した zip を作る（読むと zlib.error）。
+
+    圧縮の効かないランダムデータで作り、ローカルヘッダ直後の数バイトを反転する。
+    """
+    data = bytearray(_zip_bytes(members))
+    info = zipfile.ZipFile(io.BytesIO(bytes(data))).getinfo(broken_name)
+    off = info.header_offset
+    name_len = int.from_bytes(data[off + 26:off + 28], "little")
+    extra_len = int.from_bytes(data[off + 28:off + 30], "little")
+    start = off + 30 + name_len + extra_len
+    for k in range(4):
+        data[start + k] ^= 0xFF
+    return bytes(data)
+
+
+def test_restore_continues_on_broken_deflate_entry(monkeypatch):
+    """deflate が壊れたエントリ（zlib.error）でも 500 にせず続行し、断片を残さない（#37）。
+
+    あわせて、失敗の後ろにあるファイルも書き戻されること、後処理（audit_paths）が
+    ワーカーの一時停止が解ける前に実行されることを確かめる。
+    """
+    c = _client()
+    db.run("UPDATE jobs SET status='done' WHERE status IN ('queued','running')")
+    r = c.get("/backup")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        dbbytes = z.read("harness.db")
+    broken = "works/broken-deflate-37.bin"
+    data = _broken_deflate_entry({
+        "harness.db": dbbytes,
+        broken: os.urandom(64 * 1024),
+        "works/after-broken-37.txt": "失敗の後ろのファイル".encode("utf-8"),
+    }, broken)
+    # 前提の確認：このエントリは zlib.error で読めない
+    import zlib
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        try:
+            z.read(broken)
+            raise AssertionError("壊れていない")
+        except zlib.error:
+            pass
+
+    paused_during_audit = []
+    real_audit = pipeline.audit_paths
+
+    def audit_spy():
+        paused_during_audit.append(pipeline.WORKER_PAUSED.is_set())
+        return real_audit()
+
+    monkeypatch.setattr(pipeline, "audit_paths", audit_spy)
+    broken_path = os.path.join(pipeline.WORKS_DIR, "broken-deflate-37.bin")
+    after_path = os.path.join(pipeline.WORKS_DIR, "after-broken-37.txt")
+    try:
+        r = _restore(c, data)
+        assert r.status_code == 200
+        assert "書き戻せなかったファイルが 1 件" in r.text
+        assert broken in r.text
+        assert not os.path.exists(broken_path)  # 書きかけの断片を残さない
+        assert os.path.exists(after_path)  # 失敗の後ろのファイルも書き戻される
+        assert paused_during_audit == [True]  # 後処理は一時停止の内側
+        assert not pipeline.WORKER_PAUSED.is_set()  # 最後には解除されている
+    finally:
+        for p in (broken_path, after_path):
+            if os.path.exists(p):
+                os.remove(p)
