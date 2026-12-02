@@ -53,6 +53,9 @@ def artifact_view(artifact_id: int):
     a = db.one("SELECT * FROM artifacts WHERE id=?", (artifact_id,))
     if not a:
         return PlainTextResponse("not found", status_code=404)
+    if not pipeline.within_works(a["path"]):
+        # 作品フォルダ外を指す行（細工した復元データ等）は表示しない（#26・Muse 案）
+        return PlainTextResponse("not found（作品フォルダ外のパスです）", status_code=404)
     # 削除は2段構え：一覧には削除ボタンを置かず、この表示ページでのみ削除できる
     restore_btn = ""
     if a["kind"] == "backup" and re.match(r"ch\d+_(draft|final)_", os.path.basename(a["path"])):

@@ -61,7 +61,7 @@ def test_read_text_and_view_ignore_outside(tmp_path):
     w = make_work()
     aid = _art(w["id"], outside)
     r = client.get(f"/artifacts/{aid}")
-    assert r.status_code == 200
+    assert r.status_code == 404
     assert "外部の秘密" not in r.text
 
 
