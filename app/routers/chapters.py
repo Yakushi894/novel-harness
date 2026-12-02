@@ -40,10 +40,7 @@ def chapter_delete(chapter_id: int):
                    "先に「現在の作業」から停止してください")
         return RedirectResponse(f"/works/{ch['work_id']}", status_code=303)
     for a in db.q("SELECT * FROM artifacts WHERE chapter_id=?", (chapter_id,)):
-        try:
-            os.remove(a["path"])
-        except OSError:
-            pass
+        pipeline.remove_work_file(a["path"])  # 作品フォルダ外は消さない（#26）
     db.run("DELETE FROM artifacts WHERE chapter_id=?", (chapter_id,))
     db.run("DELETE FROM reviews WHERE chapter_id=?", (chapter_id,))
     db.run("DELETE FROM chapters WHERE id=?", (chapter_id,))
