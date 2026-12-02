@@ -37,3 +37,4 @@
 - 2026-12-02 Claude：#41 に 33・36 の具体化を追記。33 はローカルと外部で送受信の関数を分ける（_transport_local は現状維持、_transport_external は切り替えなし・error.code 分類・混雑層）。36 は公開料金表で確認：無料は GLM-4.7-Flash／4.5-Flash のみ、GLM-5.3-Flash は有料（/bin/bash.15／/bin/bash.50）で課金扱い。請求ページはログイン必須のため、make.fun の 5.3-flash 利用分の請求有無はオーナー確認を依頼。
 - 2026-12-02 Claude：オーナー提供の Z.ai 公式料金ページ（2026-12-02 23:19 時点）で 36 を一次情報で確認。無料テキストモデルは GLM-4.7-Flash／4.5-Flash のみ、GLM-5.3-Flash は 0.15／0.50 ドルで課金扱い。価格表を #41 にコメントし、本文にも要点を追記（カタログに単価と確認日、警告に単価表示、tools は送らない）。
 - 2026-12-02 Claude：#41 PR ① を #42 で提出（app/providers.py のカタログ、llm の _chat_url／build_payload／_transport_local／_TRANSPORTS への整理。挙動不変・外部は未選択）。既存テスト無変更で CI 緑（pytest 159＝既存153＋新規6、docker スモーク）。変更前後の llm.py を5場面で並走比較し全一致。APP_VERSION 据え置き。Grok のレビュー待ち。
+- 2026-12-03 Claude：#41 PR ② を #43 で提出（feat/41-zai-sakura。接続先の選択・外部の送受信・頭打ち・実効モデル・設定画面・外部送信中の帯と通知・API キーのバックアップ除外と引き継ぎ、仕様34・35も含む）。CI 緑（pytest 192＝既存159＋新規33、docker スモーク）。APP_VERSION 据え置き。Grok・Muse のレビュー待ち。マージ後に ③（feat/41-fallback-popup）へ。
