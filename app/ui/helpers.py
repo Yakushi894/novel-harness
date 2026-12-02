@@ -13,7 +13,7 @@ import llm
 import pipeline
 from jobs_meta import CHAPTER_JOB_LABELS, JOB_LABELS
 from ui.layout import (_ch_status_html, _loaded_model_html, _phase_text,
-                       _short_title, esc)
+                       _short_title, esc, fmt_dur)  # fmt_dur は layout が正本（循環 import 回避）
 
 
 STAGE_LABEL = {
@@ -136,15 +136,6 @@ def min_chars_options(current) -> str:
         label = "指定なし" if v == 0 else f"{v}文字"
         out += f"<option value='{v}' {'selected' if v == cur else ''}>{label}</option>"
     return out
-
-
-def fmt_dur(sec) -> str:
-    sec = max(0, int(sec))
-    if sec < 60:
-        return f"{sec}秒"
-    if sec < 3600:
-        return f"{sec // 60}分{sec % 60}秒"
-    return f"{sec // 3600}時間{sec % 3600 // 60}分"
 
 
 JOB_STATUS_STYLE = {

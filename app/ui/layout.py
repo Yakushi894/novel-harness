@@ -28,6 +28,20 @@ def _fmt_tps(v):
     return f"{f:,.0f}" if f >= 100 else f"{f:.1f}"
 
 
+def fmt_dur(sec) -> str:
+    """秒数を「N秒／N分N秒／N時間N分」で表す。
+
+    _phase_text が使うため layout 側に置く（ui.helpers は layout を import
+    するので、逆向きに import すると循環する）。helpers からも再エクスポート。
+    """
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"{sec}秒"
+    if sec < 3600:
+        return f"{sec // 60}分{sec % 60}秒"
+    return f"{sec // 3600}時間{sec % 3600 // 60}分"
+
+
 PHASE_STATE_LABEL = {"prefill": "読み込み中", "gen": "生成中", "wait": "応答待ち"}
 
 
@@ -41,7 +55,7 @@ def _phase_text(work_id) -> str:
     at = db.get_live(f"live:phase_at:{work_id}", "")
     if at:
         try:
-            elapsed = f"（{fmt_dur(int(time.time()) - int(float(at)))}）"
+            elapsed = f"（{fmt_dur(int(_time.time()) - int(float(at)))}）"
         except ValueError:
             pass
     return f"処理：{label}" + (f"・{state}" if state else "") + elapsed
