@@ -72,8 +72,13 @@ async def create_work(title: str = Form(...), request: str = Form(""), settings:
                 source_text, source_enc = pipeline.decode_upload(raw)
             except ValueError as e:
                 return PlainTextResponse(str(e), status_code=400)
-            source_name = re.sub(r"[^\w.\-]+", "_",
-                                 source_file.filename or "source.txt")
+            try:
+                source_name = pipeline.safe_source_name(source_file.filename)
+            except ValueError as e:
+                return PlainTextResponse(str(e), status_code=400)
+    if mode != "single" and not pipeline.valid_chapter_number(num_chapters):
+        return PlainTextResponse(
+            f"章数は 1〜{pipeline.MAX_CHAPTERS} で指定してください", status_code=400)
     base = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower() or "work"
     if mode == "single":
         num_chapters = 1
@@ -464,6 +469,12 @@ def work_search(work_id: int, mode: str = Form("word"), term: str = Form(...), o
 def work_meta(work_id: int, request: str = Form(""), settings: str = Form(""),
               num_chapters: int = Form(3), mode: str = Form("switch"), min_chars: int = Form(0),
               continuation: int = Form(0)):
+    if mode != "single" and not pipeline.valid_chapter_number(num_chapters):
+        w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+        if not w:
+            return PlainTextResponse("not found", status_code=404)
+        pipeline.add_notice(w, f"章数は 1〜{pipeline.MAX_CHAPTERS} で指定してください（保存していません）。")
+        return RedirectResponse(f"/works/{work_id}", status_code=303)
     db.run("UPDATE works SET request=?, settings=?, num_chapters=?, mode=?, min_chars=?, continuation=?, updated_at=? WHERE id=?",
            (request, settings, 1 if mode == "single" else num_chapters,
             mode if mode in ("switch", "thread", "single") else "switch",
@@ -488,7 +499,10 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
         text, enc = pipeline.decode_upload(raw)
     except ValueError as e:
         return PlainTextResponse(str(e), status_code=400)
-    name = re.sub(r"[^\w.\-]+", "_", file.filename or "source.txt")
+    try:
+        name = pipeline.safe_source_name(file.filename)
+    except ValueError as e:
+        return PlainTextResponse(str(e), status_code=400)
     pipeline.save_artifact(w, None, "source", name, text)
     if enc == "cp932":
         pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")
@@ -520,6 +534,12 @@ def work_range(work_id: int, range_mode: str = Form(...),
 
     def back():
         return RedirectResponse(f"/works/{work_id}", status_code=303)
+
+    # 範囲の上限（#25）。0 は「未指定」として従来どおり各分岐で扱う
+    for v in (x, from_ch, to_ch):
+        if v and not pipeline.valid_chapter_number(v):
+            pipeline.add_notice(w, f"章番号は 1〜{pipeline.MAX_CHAPTERS} で指定してください。")
+            return back()
 
     if range_mode == "first":
         lo = 1
@@ -556,8 +576,8 @@ def work_add_chapter(work_id: int, number: int = Form(0)):
     if not w:
         return PlainTextResponse("not found", status_code=404)
     n = int(number or 0)
-    if n < 1:
-        pipeline.add_notice(w, "追加する章番号を指定してください。")
+    if not pipeline.valid_chapter_number(n):
+        pipeline.add_notice(w, f"追加する章番号を 1〜{pipeline.MAX_CHAPTERS} で指定してください。")
         return RedirectResponse(f"/works/{work_id}", status_code=303)
     if db.one("SELECT id FROM chapters WHERE work_id=? AND number=?", (work_id, n)):
         pipeline.add_notice(w, f"第{n}章は既にあります。")
@@ -606,7 +626,10 @@ async def work_single_act(work_id: int, notes: str = Form(""), file: UploadFile 
                 text, enc = pipeline.decode_upload(raw)
             except ValueError as e:
                 return PlainTextResponse(str(e), status_code=400)
-            name = re.sub(r"[^\w.\-]+", "_", file.filename or "source.txt")
+            try:
+                name = pipeline.safe_source_name(file.filename)
+            except ValueError as e:
+                return PlainTextResponse(str(e), status_code=400)
             pipeline.save_artifact(w, None, "source", name, text)
             if enc == "cp932":
                 pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")

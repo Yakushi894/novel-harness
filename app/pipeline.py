@@ -376,6 +376,45 @@ def latest_artifact(work_id, chapter_id, kind):
 UPLOAD_MAX_BYTES = int(os.environ.get("UPLOAD_MAX_BYTES", str(10 * 1024 * 1024)))
 
 
+# 章数・章番号の上限（#25）。環境変数 MAX_CHAPTERS で変更可
+MAX_CHAPTERS = int(os.environ.get("MAX_CHAPTERS", "300"))
+
+# 素材ファイル名の上限（UTF-8 のバイト数）。多くのファイルシステムの上限は
+# 255 バイトで、日本語は1文字3バイトのため、文字数ではなくバイト数で切る（#25）
+SOURCE_NAME_MAX_BYTES = 180
+
+
+def safe_source_name(filename) -> str:
+    """アップロードされた素材のファイル名を、保存に使える安全な名前にする（#25）。
+
+    従来の文字種の置換（英数字・日本語・`.`・`-` 以外は `_`）は維持し、
+    さらに「`.` と `_` だけ」の名前（`..` など）は ValueError、先頭の `.`
+    は `_` に替え（隠しファイルにしない）、長すぎる名前は拡張子を残して
+    バイト数で切り詰める。
+    """
+    name = re.sub(r"[^\w.\-]+", "_", filename or "source.txt")
+    if not name.strip("._"):
+        raise ValueError("素材ファイルの名前が不正です（ファイル名を付け直してください）")
+    if name.startswith("."):
+        name = "_" + name[1:]
+    if len(name.encode("utf-8")) > SOURCE_NAME_MAX_BYTES:
+        stem, ext = os.path.splitext(name)
+        if len(ext.encode("utf-8")) > 16:
+            stem, ext = name, ""
+        budget = SOURCE_NAME_MAX_BYTES - len(ext.encode("utf-8"))
+        stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+        name = stem + ext
+    return name
+
+
+def valid_chapter_number(n) -> bool:
+    """章数・章番号として受け付ける範囲か（1〜MAX_CHAPTERS・#25）。"""
+    try:
+        return 1 <= int(n) <= MAX_CHAPTERS
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def decode_upload(raw: bytes):
     """アップロードされた素材 TXT を文字列にする（#10）。
 
