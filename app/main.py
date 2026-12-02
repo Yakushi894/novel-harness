@@ -3,6 +3,8 @@
 ワークスペース＝物語（作品）単位。別の物語は別のワークスペースとして区切る。
 設定は画面から変更して DB に保存する（Container Manager の GUI から起動しただけでも使える）。
 """
+import asyncio
+import hashlib
 import hmac
 import html
 import io
@@ -28,7 +30,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.92"
+APP_VERSION = "1.93"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -651,12 +653,27 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
         f"<div class='main'><h1>{esc(title)}</h1>{body}</div></div>{auto}{UX_SCRIPT}</body></html>")
 
 
+# ログイン失敗時の固定遅延（#14：試行制限は IP 締め出しでなく遅延で行う）
+LOGIN_FAIL_DELAY_SEC = 1.5
+
+
+def _session_value():
+    """Cookie に入れるセッション値（#14）：UI_TOKEN の HMAC 派生値（hex）。
+
+    生トークンを Cookie に入れない。UI_TOKEN を変えると全セッションが失効する。
+    """
+    return hmac.new(UI_TOKEN.encode("utf-8"), b"nh-session",
+                    hashlib.sha256).hexdigest()
+
+
 def authed(request: Request) -> bool:
     if not UI_TOKEN:
         return True
-    # Cookie 値はログイン時に quote 済み（非ASCIIトークン対策・#17）
+    # Cookie 値は _session_value() の hex（#14）。旧形式（生トークンを quote
+    # したもの）は受理しない。hex なので unquote は実質 no-op（#17 の形は維持）
     cookie = unquote(request.cookies.get("ui_token") or "")
-    return hmac.compare_digest(cookie.encode("utf-8"), UI_TOKEN.encode("utf-8"))
+    return hmac.compare_digest(cookie.encode("utf-8"),
+                               _session_value().encode("utf-8"))
 
 
 # CSRF 対策：状態を変えるメソッドは Origin（無ければ Referer）のホストが
@@ -718,22 +735,32 @@ def health():
 
 
 @app.get("/login")
-def login_form():
-    return page("ログイン", "<form method='post'><div class='row'>"
+def login_form(err: int = 0):
+    msg = ("<p style='color:#b03a3a;font-weight:bold'>トークンが違います</p>"
+           if err else "")
+    return page("ログイン", msg + "<form method='post'><div class='row'>"
                 "<input type='password' name='token' placeholder='UIトークン'></div>"
                 "<button>ログイン</button></form>")
 
 
 @app.post("/login")
-def login(token: str = Form("")):
-    resp = RedirectResponse("/", status_code=303)
+async def login(request: Request, token: str = Form("")):
     if UI_TOKEN and hmac.compare_digest(token.encode("utf-8"),
                                          UI_TOKEN.encode("utf-8")):
-        # 非ASCIIトークンでも Set-Cookie ヘッダ（latin-1）で落ちないよう
-        # パーセントエンコードして入れる（#17）。読み側は authed() で unquote
-        resp.set_cookie("ui_token", quote(token, safe=""),
-                        max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax")
-    return resp
+        resp = RedirectResponse("/", status_code=303)
+        # Cookie には生トークンではなく HMAC 派生値を入れる（#14）。
+        # Secure はプロキシが https を伝えてきたときだけ付ける
+        secure = (request.headers.get("x-forwarded-proto") or "") == "https"
+        resp.set_cookie("ui_token", _session_value(),
+                        max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax",
+                        secure=secure)
+        return resp
+    if UI_TOKEN:
+        # 失敗時だけ固定遅延を入れる（#14）。async の sleep なのでスレッド
+        # プールは占有しない。成功応答は遅らせない
+        await asyncio.sleep(LOGIN_FAIL_DELAY_SEC)
+        return RedirectResponse("/login?err=1", status_code=303)
+    return RedirectResponse("/", status_code=303)
 
 
 _DROP_OVERLAY = ("<div id='dropOverlay' style='display:none;position:fixed;inset:0;"
