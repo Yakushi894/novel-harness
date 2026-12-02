@@ -122,3 +122,25 @@ def test_plan_unknown_heading_folded_into_body():
     s = pipeline.parse_plan(text)
     assert "小見出しの文" in s["章内容詳細"]
     assert s["章終了時の状態"] == "状態の文。"
+
+
+# --- 保存する文面を書き換えない（全角数字・本文中の漢数字の章言及） ---------
+
+def test_outline_body_keeps_fullwidth_digits_and_kanji_mentions():
+    text = ("第１章 出会い\n主人公は２０歳。この伏線は第三章で回収する。\n\n"
+            "第２章 別れ\n１０年後に再会する。\n")
+    p = pipeline.parse_outline_text(text, expected=2)
+    assert _nums(p) == [1, 2]  # 見出しの検出は全角数字でも従来どおり
+    assert p[0][2] == "主人公は２０歳。この伏線は第三章で回収する。"
+    assert p[1][2] == "１０年後に再会する。"
+
+
+def test_outline_title_keeps_fullwidth_digits():
+    p = pipeline.parse_outline_text("第1章 ３つの鍵\n本文。\n第2章 ２人の旅\n本文。\n")
+    assert [t for _n, t, _b in p] == ["３つの鍵", "２人の旅"]
+
+
+def test_plan_body_keeps_fullwidth_digits():
+    s = pipeline.parse_plan("## 章内容詳細\n主人公は２０歳。\n\n## 章終了時の状態\n１０年後。\n")
+    assert s["章内容詳細"] == "主人公は２０歳。"
+    assert s["章終了時の状態"] == "１０年後。"
