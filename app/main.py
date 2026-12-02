@@ -2740,5 +2740,6 @@ async def restore_upload(file: UploadFile = File(...)):
 def _startup():
     db.init_db()
     pipeline.migrate_artifact_rows()  # 同一 path の旧行整理（#7・冪等）
+    pipeline.fix_private_file_modes()  # v1.87 で 0600 になったファイルの救済（#19・一回限り）
     pipeline.ensure_alloc_v3()
     pipeline.start_worker()

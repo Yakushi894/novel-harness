@@ -142,3 +142,48 @@ def test_atomic_write_fsyncs(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", counting)
     pipeline.write_text_atomic(str(tmp_path / "x.txt"), "本文")
     assert len(calls) >= 1
+
+
+# --- #19：原子的書き込みで作るファイルの mode ---------------------------------
+
+def _mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+def test_atomic_write_new_file_uses_default_mode(tmp_path):
+    path = str(tmp_path / "new.txt")
+    pipeline.write_text_atomic(path, "本文")
+    # mkstemp の 0600 ではなく、従来の open() と同じ 0666 & ~umask
+    assert _mode(path) == pipeline._default_file_mode()
+
+
+def test_atomic_write_keeps_existing_mode(tmp_path):
+    path = str(tmp_path / "body.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("元の本文")
+    os.chmod(path, 0o640)
+    pipeline.write_text_atomic(path, "新しい本文")
+    assert _mode(path) == 0o640
+    assert pipeline.read_text(path) == "新しい本文"
+
+
+def test_fix_private_file_modes_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "WORKS_DIR", str(tmp_path))
+    d = tmp_path / "work-1" / "final"
+    d.mkdir(parents=True)
+    private = d / "ch001.txt"
+    private.write_text("本文", encoding="utf-8")
+    os.chmod(private, 0o600)
+    other = d / "ch002.txt"
+    other.write_text("本文", encoding="utf-8")
+    os.chmod(other, 0o640)  # 0600 以外は触らない
+    db.set_setting("perm_fix_v19", "")
+
+    assert pipeline.fix_private_file_modes() == 1
+    assert _mode(str(private)) == pipeline._default_file_mode()
+    assert _mode(str(other)) == 0o640
+
+    # 一回限り：記録後は再度 0600 にしても触らない
+    os.chmod(private, 0o600)
+    assert pipeline.fix_private_file_modes() == 0
+    assert _mode(str(private)) == 0o600

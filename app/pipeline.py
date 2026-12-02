@@ -166,17 +166,37 @@ def _partial_files(work, ch):
             os.path.join(d, f"ch{ch['number']:03d}_think.txt"))
 
 
+# プロセスの umask（os.umask は値を書き換えるため、読み込み時に一度だけ取得して戻す）
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+
+
+def _default_file_mode():
+    """従来の open(path, "w") で作られるファイルと同じ mode（通常 0644）。"""
+    return 0o666 & ~_UMASK
+
+
 def write_text_atomic(path, text):
-    """ファイルを原子的（同じフォルダの一時ファイルに書いてから置き換え）に書く（#7・#18）。
+    """ファイルを原子的（同じフォルダの一時ファイルに書いてから置き換え）に書く（#7・#18・#19）。
 
     一時ファイル名は mkstemp で一意にする（ワーカーと画面操作が同じ
     ファイルを同時に保存しても衝突しない）。置き換え前に fsync し、
     電源断でも「置き換えだけ記録されて中身が無い」長さ0のファイルが
     残らないようにする。置き換え後のフォルダ fsync はベストエフォート
     （失敗しても書き込み自体は成功扱い）。例外時は一時ファイルを消す。
+
+    mkstemp は一時ファイルを常に 0600 で作るため、そのまま置き換えると
+    root だけが読めるファイルになり、Web Station の PHP（http ユーザー）
+    から本文が読めなくなる（#19）。既存ファイルは元の mode を引き継ぎ、
+    新規は従来の open() と同じ mode（0666 & ~umask）にそろえる。
     """
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        mode = _default_file_mode()
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".tmp")
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text or "")
             f.flush()
@@ -196,6 +216,34 @@ def write_text_atomic(path, text):
             os.close(dfd)
     except OSError:
         pass
+
+
+def fix_private_file_modes():
+    """v1.87 で 0600 になった作品フォルダのファイルを従来の mode に戻す（#19・一回限り）。
+
+    v1.87 の write_text_atomic は mkstemp の 0600 をそのまま残していたため、
+    その間に保存・上書きされた本文などが root 専用になっている。作品フォルダ
+    配下で mode がちょうど 0600 の通常ファイルだけを対象に、従来の mode
+    （0666 & ~umask）へ戻す。完了したら設定に記録し、以後は走らせない。
+    """
+    if db.get_setting("perm_fix_v19", "") == "1":
+        return 0
+    fixed = 0
+    mode = _default_file_mode()
+    for root, _dirs, files in os.walk(WORKS_DIR):
+        for name in files:
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+                if os.path.isfile(p) and not os.path.islink(p) and (st.st_mode & 0o777) == 0o600:
+                    os.chmod(p, mode)
+                    fixed += 1
+            except OSError:
+                pass
+    db.set_setting("perm_fix_v19", "1")
+    if fixed:
+        print(f"[novel-harness] #19: 0600 になっていた {fixed} 件のファイルの権限を戻しました", flush=True)
+    return fixed
 
 
 def save_partial(work, ch, label, body, think):
