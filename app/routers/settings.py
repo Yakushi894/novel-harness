@@ -363,6 +363,7 @@ async def restore_upload(file: UploadFile = File(...)):
                 return PlainTextResponse("zip ファイルではありません。", status_code=400)
             restored_db = False
             restored_files = 0
+            failed_files = []  # 書き戻せなかった works/ 配下のファイル（#37）
             with zipfile.ZipFile(upath) as z:
                 infos = [i for i in z.infolist() if not i.is_dir()]
                 if sum(i.file_size for i in infos) > RESTORE_MAX_TOTAL:
@@ -397,7 +398,14 @@ async def restore_upload(file: UploadFile = File(...)):
                         if os.path.exists(p):
                             os.remove(p)
                     restored_db = True
-                # 2巡目：生成ファイルを書き戻す
+                # 2巡目：生成ファイルを書き戻す。DB は既に置き換わっているため、
+                # 1件の失敗で全体を 500 にせず、ファイルごとに例外を受け止めて続行し、
+                # 失敗した件数とパスを結果画面に出す（#37）。ファイルとフォルダの
+                # 名前がぶつかる zip（works/a と works/a/b の両方を含む等）や、
+                # 中身の壊れたエントリが対象。壊れ方によって OSError・BadZipFile
+                # （CRC 不一致）・zlib.error（deflate の破損）などと例外が変わるため、
+                # ファイル単位で Exception を受け止める（失敗は failed_files に
+                # 記録して画面に出すので、握り潰しにはならない）
                 for info in infos:
                     name = info.filename
                     if not name.startswith("works/"):
@@ -407,27 +415,54 @@ async def restore_upload(file: UploadFile = File(...)):
                     target = os.path.abspath(os.path.join(base, rel))
                     if not target.startswith(base + os.sep):
                         continue
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with z.open(info) as src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                    opened = False
+                    try:
+                        os.makedirs(os.path.dirname(target), exist_ok=True)
+                        with z.open(info) as src, open(target, "wb") as dst:
+                            opened = True
+                            shutil.copyfileobj(src, dst)
+                    except Exception:
+                        failed_files.append(name)
+                        # 書きかけの断片を残さない（完全なファイルと見分けがつかないため）。
+                        # 書き込み用に開けた後に失敗した場合だけ消す。開く前の失敗
+                        # （権限・名前の衝突など）では既存のファイルが無傷なので触らない
+                        if opened and pipeline.within_works(target) \
+                                and os.path.isfile(target) and not os.path.islink(target):
+                            try:
+                                os.remove(target)
+                            except OSError:
+                                pass
+                        continue
                     restored_files += 1
         finally:
             if os.path.exists(upath):
                 os.remove(upath)
+        # 後処理はワーカーの一時停止を解く前に行う（#37）。解いた後だと、
+        # 移行前の復元直後の DB に対してワーカーが先に動く窓ができるため
+        bad_art = bad_slug = 0
+        if restored_db:
+            db.init_db()
+            pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
+            # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
+            # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される
+            bad_art, bad_slug = pipeline.audit_paths()
     finally:
         pipeline.WORKER_PAUSED.clear()
     warn = ""
     if restored_db:
-        db.init_db()
-        pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
-        # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
-        # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される
-        bad_art, bad_slug = pipeline.audit_paths()
         if bad_art or bad_slug:
             warn = ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダの外を指す成果物が "
                     f"{bad_art} 件、不正な作品フォルダ名が {bad_slug} 件ありました。"
                     "これらは読み取り・削除の対象外として扱います。"
                     "心当たりのないバックアップなら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
+    if failed_files:
+        # zip 内のファイル名は外部由来なので必ずエスケープする
+        sample = "、".join(esc(n) for n in failed_files[:5])
+        more = f" ほか {len(failed_files) - 5} 件" if len(failed_files) > 5 else ""
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：書き戻せなかったファイルが "
+                 f"{len(failed_files)} 件あります（例：{sample}{more}）。"
+                 "ファイルとフォルダの名前がぶつかっているか、バックアップが壊れている可能性があります。"
+                 "DB は置き換え済みです。必要なら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
     body = f"""
     <div class='card'><h2>復元しました</h2>
     <p>DB：{'置き換えました' if restored_db else 'バックアップに含まれていませんでした'} ／
