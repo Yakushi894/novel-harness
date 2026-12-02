@@ -28,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.91"
+APP_VERSION = "1.92"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -1566,6 +1566,7 @@ def work_detail(work_id: int):
     {thread_buttons if (w.get('mode') or 'switch') in ('thread', 'single') else switch_buttons}
     {single_html}
     <form method='get' action='/works/{w['id']}/download'><button>5. まとめテキストをダウンロード（TXT化・final）</button></form>
+    <p><a href='/works/{w['id']}/download?draft=1'>下書きも含めてダウンロード（final が無い章は下書きで補います）</a></p>
     <form method='post' action='/works/{w['id']}/export_combined'><button>5. まとめテキストを作品フォルダに書き出す（一覧PHPで開く用）</button></form>
     <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='final_check'><button>6. 最終チェック（全章横断：文字数・繰り返し・登場・矛盾）</button>{badge_check}</form></div>
     {range_html}
@@ -1974,7 +1975,9 @@ def chapter_page(chapter_id: int):
                    + f" ／ 描写レベル：{pipeline.EROTIC_LEVELS[er_eff]}{er_mark}</p>"
                    + f"<form method='post' action='/chapters/{ch['id']}/erotic_level'>"
                    + f"<select name='level'><option value='-1'{' selected' if ch.get('erotic_level') is None else ''}>作品既定（{pipeline.EROTIC_LEVELS[pipeline.erotic_level(w)]}）</option>{er_opts_ch}</select>"
-                   + " <button>この章の描写レベルを変更</button></form></div>")
+                   + " <button>この章の描写レベルを変更</button></form>"
+                   + (f"<p><a href='/chapters/{ch['id']}/download'>この章をダウンロード（TXT・final優先）</a></p>" if (draft or final) else "")
+                   + "</div>")
     think_html = (f"<details class='card'><summary>Think（思考過程）</summary>"
                   f"<pre>{esc(pipeline.read_text(think['path']))}</pre></details>") if think else ""
     live_html = _chapter_live_html(w, ch)
@@ -2357,24 +2360,22 @@ def artifact_view(artifact_id: int):
     return page(f"{a['kind']} #{a['id']}", head + f"<pre>{esc(pipeline.read_text(a['path']))}</pre>")
 
 
-@app.post("/works/{work_id}/export_combined")
-def work_export_combined(work_id: int):
-    """まとめテキストを作品フォルダ直下の「まとめ.txt」に書き出す。
+def build_combined_text(w, include_draft):
+    """まとめテキストの組み立て（#15）：(本文, 使用章数, 下書き章数) を返す。
 
-    フォルダ内ファイルの一覧を表示する PHP（ユーザーの既存環境）から
-    そのまま開けるようにするための書き出し。final を優先し、無い章は
-    下書き（draft）を「（下書き）」付きで含める。
+    並びは [タイトル, 空行, 章見出し, 空行, 本文, 空行...] を改行で連結する
+    従来形式そのまま。final を優先し、include_draft のときだけ final の無い
+    章を下書きで補い、見出しに「（下書き）」を付ける。ダウンロード（既定）と
+    フォルダ書き出しの両経路で共用し、仕様差は include_draft だけにする。
     """
-    w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
-    if not w:
-        return PlainTextResponse("not found", status_code=404)
     parts = [w["title"], ""]
     used = 0
-    for ch in db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,)):
-        a = pipeline.latest_artifact(work_id, ch["id"], "final")
+    drafts = 0
+    for ch in db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (w["id"],)):
+        a = pipeline.latest_artifact(w["id"], ch["id"], "final")
         draft = False
-        if not a:
-            a = pipeline.latest_artifact(work_id, ch["id"], "draft")
+        if not a and include_draft:
+            a = pipeline.latest_artifact(w["id"], ch["id"], "draft")
             draft = bool(a)
         if a:
             parts.append(f"第{ch['number']}章　{ch['title']}" + ("（下書き）" if draft else ""))
@@ -2382,32 +2383,67 @@ def work_export_combined(work_id: int):
             parts.append(pipeline.read_text(a["path"]))
             parts.append("")
             used += 1
+            if draft:
+                drafts += 1
+    return "\n".join(parts), used, drafts
+
+
+def _content_disposition(filename_ascii, filename_utf8):
+    """Content-Disposition（#15）：ASCII の filename= に RFC 5987 の filename* を併記する。"""
+    return (f'attachment; filename="{filename_ascii}"; '
+            f"filename*=UTF-8''{quote(filename_utf8, safe='')}")
+
+
+@app.post("/works/{work_id}/export_combined")
+def work_export_combined(work_id: int):
+    """まとめテキストを作品フォルダ直下の「まとめ.txt」に書き出す。
+
+    フォルダ内ファイルの一覧を表示する PHP（ユーザーの既存環境）から
+    そのまま開けるようにするための書き出し。final を優先し、無い章は
+    下書き（draft）を「（下書き）」付きで含める。本文が1章も無い場合は
+    書き出さずお知らせで戻る（ダウンロード側はタイトルだけの TXT を返す
+    点が仕様差。#15 で DESIGN に明記）。
+    """
+    w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+    if not w:
+        return PlainTextResponse("not found", status_code=404)
+    body, used, _drafts = build_combined_text(w, include_draft=True)
     if not used:
         pipeline.add_notice(w, "書き出せる本文（final／下書き）がまだありません。")
         return RedirectResponse(f"/works/{work_id}", status_code=303)
     path = os.path.join(pipeline.work_dir(w["slug"]), "まとめ.txt")
-    pipeline.write_text_atomic(path, "\n".join(parts))
+    pipeline.write_text_atomic(path, body)
     pipeline.add_notice(w, f"まとめテキストを作品フォルダに書き出しました：{w['slug']}/まとめ.txt（全{used}章）。"
                            "フォルダ一覧の PHP から開けます。")
     return RedirectResponse(f"/works/{work_id}", status_code=303)
 
 
 @app.get("/works/{work_id}/download")
-def work_download(work_id: int):
+def work_download(work_id: int, draft: int = 0):
     w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
     if not w:
         return PlainTextResponse("not found", status_code=404)
-    parts = [w["title"], ""]
-    for ch in db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,)):
-        a = pipeline.latest_artifact(work_id, ch["id"], "final")
-        if a:
-            parts.append(f"第{ch['number']}章　{ch['title']}")
-            parts.append("")
-            parts.append(pipeline.read_text(a["path"]))
-            parts.append("")
-    body = "\n".join(parts)
+    body, _used, _drafts = build_combined_text(w, include_draft=bool(draft))
     return Response(body, media_type="text/plain; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{w["slug"]}.txt"'})
+                    headers={"Content-Disposition":
+                             _content_disposition(f"{w['slug']}.txt", f"{w['title']}.txt")})
+
+
+@app.get("/chapters/{chapter_id}/download")
+def chapter_download(chapter_id: int):
+    """章単位のダウンロード（#15）：final を優先し、無ければ下書きを返す。"""
+    ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
+    if not ch:
+        return PlainTextResponse("not found", status_code=404)
+    a = pipeline.latest_artifact(ch["work_id"], chapter_id, "final") or \
+        pipeline.latest_artifact(ch["work_id"], chapter_id, "draft")
+    if not a:
+        return PlainTextResponse("not found", status_code=404)
+    w = db.one("SELECT * FROM works WHERE id=?", (ch["work_id"],))
+    return Response(pipeline.read_text(a["path"]), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition":
+                             _content_disposition(f"{w['slug']}-ch{ch['number']:03d}.txt",
+                                                  f"{w['title']}_第{ch['number']}章.txt")})
 
 
 # ---------- 設定画面（AnythingLLM 風：モデル/生成パラメータ/接続先） ----------
