@@ -149,3 +149,60 @@ def test_backup_db_is_consistent_during_writes(tmp_path):
     # スナップショット用の一時 DB が /tmp に残らない
     after = {f for f in os.listdir("/tmp") if f.endswith(".db")}
     assert after <= before
+
+
+def test_restore_continues_when_works_write_fails(tmp_path):
+    """works/ の書き戻しで一部が失敗しても 500 にせず、後処理と警告まで進む（#37）。
+
+    zip に works/<名前> というファイルと works/<名前>/c の両方を入れると、
+    2件目は「親がファイル」のため書き込めない（NotADirectoryError）。
+    """
+    import shutil
+    import sqlite3
+
+    c = _client()
+    db.run("UPDATE jobs SET status='done' WHERE status IN ('queued','running')")
+    r = c.get("/backup")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        dbbytes = z.read("harness.db")
+    # 復元側の DB に目印の作品と、範囲外を指す成果物（#26 の警告用）を入れる
+    dbfile = tmp_path / "harness.db"
+    dbfile.write_bytes(dbbytes)
+    conn = sqlite3.connect(dbfile)
+    conn.execute("INSERT INTO works(title, slug, request, settings, num_chapters, created_at, updated_at)"
+                 " VALUES('復元側の目印', 'restore-mark-37', '', '', 1, 0, 0)")
+    conn.execute("INSERT INTO artifacts(work_id, chapter_id, kind, path, created_at) "
+                 "VALUES(999937, NULL, 'analysis', '/etc/hostname', 0)")
+    conn.commit()
+    conn.close()
+    collide = "x<b>37"  # 画面表示のエスケープも確かめるため < > を含める
+    data = _zip_bytes({
+        "harness.db": dbfile.read_bytes(),
+        "works/restore-ok-37.txt": "書き戻せる".encode("utf-8"),
+        f"works/{collide}": b"file",
+        f"works/{collide}/c": b"child",  # 親がファイルなので失敗する
+    })
+    try:
+        r = _restore(c, data)
+        assert r.status_code == 200
+        # DB は復元側に置き換わっている
+        assert db.one("SELECT id FROM works WHERE slug='restore-mark-37'") is not None
+        # 書き戻せたファイルは書き戻され、失敗は件数とパス（エスケープ済み）で出る
+        assert os.path.exists(os.path.join(pipeline.WORKS_DIR, "restore-ok-37.txt"))
+        assert "書き戻せなかったファイルが 1 件" in r.text
+        assert "works/x&lt;b&gt;37/c" in r.text
+        assert "<b>37" not in r.text
+        # 後処理（init_db・移行・#26 の範囲外警告）も実行されている
+        assert "作品フォルダの外を指す成果物が" in r.text
+        # ワーカーの一時停止は解除されている
+        assert not pipeline.WORKER_PAUSED.is_set()
+    finally:
+        db.run("DELETE FROM works WHERE slug='restore-mark-37'")
+        db.run("DELETE FROM artifacts WHERE work_id=999937")
+        for name in ("restore-ok-37.txt", collide):
+            p = os.path.join(pipeline.WORKS_DIR, name)
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.exists(p):
+                os.remove(p)

@@ -363,6 +363,7 @@ async def restore_upload(file: UploadFile = File(...)):
                 return PlainTextResponse("zip ファイルではありません。", status_code=400)
             restored_db = False
             restored_files = 0
+            failed_files = []  # 書き戻せなかった works/ 配下のファイル（#37）
             with zipfile.ZipFile(upath) as z:
                 infos = [i for i in z.infolist() if not i.is_dir()]
                 if sum(i.file_size for i in infos) > RESTORE_MAX_TOTAL:
@@ -397,7 +398,11 @@ async def restore_upload(file: UploadFile = File(...)):
                         if os.path.exists(p):
                             os.remove(p)
                     restored_db = True
-                # 2巡目：生成ファイルを書き戻す
+                # 2巡目：生成ファイルを書き戻す。DB は既に置き換わっているため、
+                # 1件の失敗で全体を 500 にせず、ファイルごとに例外を受け止めて続行し、
+                # 失敗した件数とパスを結果画面に出す（#37）。ファイルとフォルダの
+                # 名前がぶつかる zip（works/a と works/a/b の両方を含む等）や、
+                # 中身の壊れたエントリ（CRC 不一致は BadZipFile）が対象
                 for info in infos:
                     name = info.filename
                     if not name.startswith("works/"):
@@ -407,9 +412,13 @@ async def restore_upload(file: UploadFile = File(...)):
                     target = os.path.abspath(os.path.join(base, rel))
                     if not target.startswith(base + os.sep):
                         continue
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with z.open(info) as src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                    try:
+                        os.makedirs(os.path.dirname(target), exist_ok=True)
+                        with z.open(info) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                    except (OSError, zipfile.BadZipFile):
+                        failed_files.append(name)
+                        continue
                     restored_files += 1
         finally:
             if os.path.exists(upath):
@@ -428,6 +437,14 @@ async def restore_upload(file: UploadFile = File(...)):
                     f"{bad_art} 件、不正な作品フォルダ名が {bad_slug} 件ありました。"
                     "これらは読み取り・削除の対象外として扱います。"
                     "心当たりのないバックアップなら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
+    if failed_files:
+        # zip 内のファイル名は外部由来なので必ずエスケープする
+        sample = "、".join(esc(n) for n in failed_files[:5])
+        more = f" ほか {len(failed_files) - 5} 件" if len(failed_files) > 5 else ""
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：書き戻せなかったファイルが "
+                 f"{len(failed_files)} 件あります（例：{sample}{more}）。"
+                 "ファイルとフォルダの名前がぶつかっているか、バックアップが壊れている可能性があります。"
+                 "DB は置き換え済みです。必要なら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
     body = f"""
     <div class='card'><h2>復元しました</h2>
     <p>DB：{'置き換えました' if restored_db else 'バックアップに含まれていませんでした'} ／
