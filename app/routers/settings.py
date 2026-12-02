@@ -242,28 +242,52 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     return RedirectResponse("/settings", status_code=303)
 
 
+def _snapshot_db(dest):
+    """稼働中の DB の一貫したコピーを dest に作る（#23）。
+
+    sqlite3 のオンラインバックアップ API を使う。コピー中にワーカーや画面操作が
+    書き込んでも、ある時点で整合した DB になる（ファイルを直接 zip に入れると、
+    途中で自動チェックポイントが走ったときに壊れたコピーになり得た）。
+    """
+    src = sqlite3.connect(db.DB_PATH, timeout=30)
+    try:
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
 @router.get("/backup")
 def backup_download():
     """データ一式（DB＋生成ファイル）を zip でダウンロードする。
 
-    コンテナ再構築時のデータ引き継ぎ用。DB は WAL をチェックポイントしてから取り込む。
+    コンテナ再構築時のデータ引き継ぎ用。DB はオンラインバックアップで
+    一貫したコピーを取り、それを取り込む（#23）。
     """
-    try:
-        conn = sqlite3.connect(db.DB_PATH, timeout=30)
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.close()
-    except Exception:
-        pass
     fd, tmp = tempfile.mkstemp(suffix=".zip", dir="/tmp")
     os.close(fd)
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        if os.path.exists(db.DB_PATH):
-            z.write(db.DB_PATH, "harness.db")
-        base = pipeline.WORKS_DIR
-        for root, _dirs, files in os.walk(base):
-            for fn in files:
-                p = os.path.join(root, fn)
-                z.write(p, os.path.join("works", os.path.relpath(p, base)))
+    snap = None
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            if os.path.exists(db.DB_PATH):
+                sfd, snap = tempfile.mkstemp(suffix=".db", dir="/tmp")
+                os.close(sfd)
+                _snapshot_db(snap)
+                z.write(snap, "harness.db")
+            base = pipeline.WORKS_DIR
+            for root, _dirs, files in os.walk(base):
+                for fn in files:
+                    p = os.path.join(root, fn)
+                    z.write(p, os.path.join("works", os.path.relpath(p, base)))
+    except BaseException:
+        os.remove(tmp)
+        raise
+    finally:
+        if snap and os.path.exists(snap):
+            os.remove(snap)
     # 送信後に一時 zip を消す（放置するとバックアップの度に /tmp へ溜まる）
     return FileResponse(tmp, filename="novel-harness-backup.zip",
                         media_type="application/zip",
