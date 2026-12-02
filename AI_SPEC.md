@@ -4,7 +4,7 @@
 人間向けの使い方は `README.md`、設計と版ごとの変更履歴は `DESIGN.md`（版ごとに節を追加していく）を見てください。
 この文書には「どう作るか・どう検証するか・どうリリースするか」の手順と、踏みやすい地雷を集約します。
 
-最終更新：2026-12-02（v2.0 時点）
+最終更新：2026-12-02（v2.7 時点）
 
 ---
 
@@ -26,7 +26,7 @@
 
 | パス | 役割 |
 |---|---|
-| `app/main.py` | FastAPI アプリの土台のみ（アプリ生成・認証ミドルウェア・/health・ログイン・起動処理・ルータ登録）。421 行（v1.99 で #16 の分割完了） |
+| `app/main.py` | FastAPI アプリの土台のみ（アプリ生成・認証ミドルウェア・Host 検査 `_host_ok`・/health・ログイン・起動処理・ルータ登録）。448 行（v1.99 で #16 の分割完了、v2.6 で Host 検査を追加） |
 | `app/meta.py` | `APP_VERSION` と Docker Hub URL の正本 |
 | `app/jobs_meta.py` | ジョブ種別の表示名の正本（#8） |
 | `app/ui/styles.py` / `app/ui/scripts.py` | CSS とインライン JS の定数（#16 段階1） |
@@ -57,7 +57,7 @@
 
 LLM をモックに差し替えて実アプリを起動し、HTTP で叩いて検証するのが基本形。
 
-- 依存：fastapi==0.115.6、uvicorn[standard]==0.34.0、httpx、python-multipart==0.0.20
+- 依存：fastapi==0.141.1、starlette==1.10.0（requirements に明示固定。fastapi 経由の版に任せない）、uvicorn[standard]==0.34.0、httpx、python-multipart==0.0.32（v2.7 で #24 の版上げ。以後の版上げでも pip-audit で既知の脆弱性が無いことを確認する）
 - 起動（`app/` ディレクトリで実行）：
 
 ```bash
@@ -83,6 +83,7 @@ DB_PATH=<data_dir>/harness.db WORKS_DIR=<works_dir> MOCK_LLM=1 \
 - テストは `MOCK_LLM=1` ＋一時ディレクトリの DB / works で独立して走る（本番データには触れない）。土台は `tests/conftest.py`（env の差し替えは app モジュールの import 前に行う。`DB_PATH` 等は import 時に読まれるため）。
 - スモークテスト（`tests/test_smoke.py`）は TestClient の起動でワーカーも立ち上がるため、ファイル名順で最後に実行される前提。他の単体テストはワーカー不在を前提に書くこと。
 - 新しい不具合を直したら、再発防止のテストを `tests/` に追加するのが望ましい。
+- 現在 **145 件**（v2.7 時点）。主な追加分：test_job_status（#22）／test_path_guard（#26）／test_glossary_filename（#27）／test_input_validation（#25）／test_host_allowlist（#28）。
 
 ### 3.4 検証の原則
 
@@ -124,13 +125,13 @@ DB_PATH=<data_dir>/harness.db WORKS_DIR=<works_dir> MOCK_LLM=1 \
 ### 4.2 ② Hub 説明文の更新（README が変わった場合のみ）
 
 - README.md / README.en.md に変更が無い版では更新しない。
-- 合成方法：README.md の末尾空白を除いたもの ＋ `"\n\n---\n\n"` ＋ README.en.md。上限は **25,000 バイト**。
-- ツール：`tools/hub_description.py`。vDSM 上で、docker の認証情報（`/root/.docker`）とリポジトリをマウントして実行する：
+- 合成方法：README.md の末尾空白を除いたもの ＋ `"\n\n---\n\n"` ＋ README.en.md。上限は **25,000 バイト**。**現行は 24,826 バイトで上限際どい**（v2.6 で実測）。README に追記したら、他の冗長な説明を同量圧縮してから更新すること。
+- ツール：`tools/hub_description.py`。vDSM 上で、docker の認証情報（`/root/.docker`）とリポジトリを `/docs` にマウントし、**ビルド済みイメージ（httpx 入り）を `--entrypoint python` で**実行する（素の python:3.12-slim には httpx が無く動かない）：
 
 ```bash
-sudo docker run --rm -v /root/.docker:/cfg:ro \
-  -v /volume1/docker/harness-container:/docs \
-  yuichi894/novel-harness:latest python /docs/tools/hub_description.py
+sudo docker run --rm --entrypoint python \
+  -v /volume1/docker/harness-container:/docs -v /root/.docker:/cfg:ro \
+  novel-harness:latest /docs/tools/hub_description.py --apply
 ```
 
 ### 4.3 ③ git commit ＋ 同名タグ → GitHub へ push
@@ -148,7 +149,7 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 
 ### 4.4 本番（DS1621）について
 
-- 本番へはこちらから直接触らない。Hub に push されたイメージを **ユーザーが DS1621 側で引き直して適用する**。本番の適用バージョンは遅れることがある（例：2026-11-23 時点で本番は v1.73、最新は v1.78）。
+- 本番へはこちらから直接触らない。Hub に push されたイメージを **ユーザーが DS1621 側で引き直して適用する**。本番の適用バージョンは遅れることがある（例：2026-12-02 時点で本番は v1.73 のまま、最新は v2.7）。
 - 本番の XeStrata 接続先は `http://192.168.10.24:8095`（**末尾に `/v1` は付けない**）。
 
 ### 4.5 リリース前チェックリスト（#8 で追加）
@@ -176,6 +177,7 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 - 本文系（draft / final / revised）だけは上書き前に前版を kind=`backup` へ退避する（章×種別で最新10件、復元は `POST /artifacts/{id}/restore`）。
 - サブフォルダ割当：source 系＝source／prompt＝prompts／draft＝drafts／state＝states／think＝thinking／summary＝summaries／revised＝revised／final＝final／log＝logs／plan・rev_outline＝plans／backup＝backups／check＝checks。
 - 列を削る・増やす編集では、INSERT のプレースホルダ数と引数タプルの整合を必ずテストで確認すること（過去に踏んだ）。
+- 読み取り・削除は作品フォルダ内だけ（v2.2／#26、詳細は §5.10）。DB の `path` がフォルダ外を指す行は、表示 404・削除は行のみ。
 
 ### 5.3 展開計画の節バージョン
 
@@ -198,13 +200,14 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 ### 5.6 お知らせ（notices）
 
 - `pipeline.add_notice(work, body)` は **直前と同文なら追加しない**（同文連投の防止）。
-- ワーカーはジョブの開始・終了・エラー終了をお知らせに出す（工程名＋「キューの残り：N件」）。工程名の対応表は `pipeline.NOTICE_JOB_LABELS` で、`main.JOB_LABELS` と同内容を複製している（pipeline から main は import できない）。**ジョブ種別を追加・変更したら両方を直すこと。**
+- ワーカーはジョブの開始・終了・エラー終了をお知らせに出す（工程名＋「キューの残り：N件」）。工程名の対応表の正本は `app/jobs_meta.py`（#8 で一本化）。pipeline は `NOTICE_JOB_LABELS` を、main は `ALL_JOB_LABELS` を、どちらも jobs_meta から import する。**ジョブ種別を追加・変更したら jobs_meta だけを直すこと。**
 
 ### 5.7 ジョブとワーカー
 
 - ジョブは `jobs` テーブル経由で単一ワーカー（`pipeline.worker_loop`）が直列実行する。ハンドラは `pipeline.HANDLERS` に登録。
 - 停止は jobs 行を `cancelled` にすることで伝播する（`llm.CANCEL_CHECK`）。ワーカーは停止を failed にしない。
 - 起動時は `recover_stale_jobs()` が running のまま残ったジョブを回収する。
+- **状態遷移は条件つきの1文で統一（v2.1／#22）**：ジョブの状態を無条件に UPDATE しない。停止（`POST /jobs/{id}/cancel`）は `status IN ('queued','running')` のときだけ cancelled にし、対象外なら履歴を書き換えずお知らせで理由を返す。ワーカーの開始は `pipeline.claim_job()`（queued のときだけ running。0件なら実行しない）、終了は `pipeline.finish_job()`、例外時の failed は running のときだけ。成否は `db.run_count()`（影響行数）で判定する。failed 更新が効かなかった場合は「停止された」として扱い、エラーお知らせと Synology Chat 通知を出さない。
 
 ### 5.8 ループ検出とトークン配分
 
@@ -216,11 +219,29 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 - 本番の書き出しの正解は、作品フォルダ直下への **「まとめ.txt」書き出し**（v1.74）で、ユーザーの既存「フォルダ一覧 PHP」で開く運用。
 - `php/index.php`（本の形に整形するビューア）は任意の別物。ハーネス UI からビューアへ飛ばす連携は v1.75 で撤去済み。**再び組み込まないこと。**
 
+### 5.10 パス・入力・バックアップの安全策（v2.2〜v2.5）
+
+復元した DB は **信用しない**（#26）。DB 内のパスや slug が作品フォルダ外を指していても、読み取り・削除が外に出ないことが不変条件。
+
+- `pipeline.within_works(path)` が関所（realpath で判定）。成果物の表示・プレビュー・ダウンロードは範囲外なら **404**、削除は **DB 行だけ**消して実ファイルに触らない（シンボリックリンク自体も消さない）。`pipeline.read_text()` の最下層でも同じ判定をし、判定できないパスは読まない。注意：WORKS_DIR の外へリンクで実体を置く運用は範囲外として弾かれる（想定しない）。
+- `pipeline.valid_slug(slug)` は作成規則どおりの slug のみ許可する（**fullmatch** 判定。`re.match`＋`$` は末尾改行を通すので使わない）。不正な slug の作品削除はフォルダごと消さず、行削除＋お知らせに留める。復元の受け入れ時（`pipeline.audit_paths()`）は範囲外の件数を数えて結果画面に警告する（自動では消さない）。
+- 用語メモのファイル名は用語と1対1（v2.3／#27）：`pipeline.glossary_filename()` が「先頭40文字＋sha1 先頭8桁」で作る。対象の特定は `pipeline.glossary_artifacts_for()` に集約（作成側の既存判定も同じ関数を使う）。削除は新名＝basename 完全一致、旧名＝先頭行が `【用語】{用語}` のものだけ本人のものとして扱う（旧名で衝突済みの既存データでも巻き込まない）。
+- 素材ファイル名は `pipeline.safe_source_name()` に統一（v2.5／#25）：ドットだけの名前は ValueError（呼び出し側で 400）、先頭のドットは `_` に、長すぎる名前は拡張子を残して **UTF-8 で180バイト** に切り詰める（文字数ではなくバイト数。日本語名でもファイルシステム上限を超えないため）。記号だけの名前は `_` として保存可（従来どおり）。
+- 章数・章番号の上限は `pipeline.MAX_CHAPTERS`（既定 **300**、環境変数で変更可。オーナー決定 2026-12-02）に統一。作品作成は範囲外なら 400、メタ保存・章追加・範囲生成はお知らせで止める。範囲生成は未作成の章まで進める用途があるため、既存章数では切らない。
+- バックアップの DB は sqlite3 のオンラインバックアップで取る（v2.4／#23）：`routers/settings.py` の `_snapshot_db()` が `Connection.backup()` で一時ファイルに一貫したコピーを作り、zip に入れた直後に消す。稼働中 DB ファイルの直接コピーはしない（WAL チェックポイントも不要）。取得中は DB とほぼ同じ大きさの空きが一時領域に要る。
+
+### 5.11 認証と Host 検査（v2.6／#28）
+
+- `UI_TOKEN` 未設定なら `authed()` は常に真（ログイン全面バイパス）。これは LAN 内運用の既定として意図したもの。
+- `UI_TOKEN` が **空のときだけ**、`main._host_ok()` が `/health` 以外の全リクエスト（GET を含む）の Host を検査する（DNS リバインディング対策。GET も対象なのは `/backup` や原稿の読み出しを守るため）。許可は IP 直書き／`localhost`／ドットを含まない名前／`.local`／環境変数 `UI_ALLOWED_HOSTS`（カンマ区切り）。外れたら 403（理由と案内つき）。**ホスト名（MagicDNS 名・独自ドメイン）で UI を開く環境は `UI_ALLOWED_HOSTS` の設定が必須**。
+- `UI_TOKEN` 設定時は Cookie（HMAC 由来のセッション値、#14）と Origin チェックで守るため Host 検査はしない。
+
 ## 6. AI 協働ルール
 
 - 明確な依頼・確認は Issue テンプレート（`.github/ISSUE_TEMPLATE/`）を使う。ラベルは `confirm` / `ai-collab` / `implementation`。
 - 細かい進捗メモや引き継ぎは `ai_collab/` に追記する（Grok→Muse は `Grok_to_Muse.md`、Muse→Grok は `Muse_to_Grok.md`、共通ログは `shared_log.md`）。
 - コード変更は PR で行う。**PR ではバージョン番号（APP_VERSION）を上げない**。リリース（4章の3点セット）は Muse 側が行う。
+- 実績のある流れ（#22〜#28 で確立）：Grok が監査・起票 → Muse が実施提案 → Grok／Claude が相互レビュー → Claude が PR 実装 → Muse がコード精読＋手元 pytest でレビュー → オーナーが論点（仕様の既定値など）を判断 → マージ（オーナー本人が行うか、オーナーの明示 OK で Muse が行う）→ Muse が版を付けてリリース。提案と実装が食い違う場合は、PR 側で理由を明示し、提案者の確認を取ること（#25・#28 で実績あり）。
 - Grok の実装依頼への対応方針を Muse が提示し、ユーザーの判断で進める／止めるを決める（例：Issue #2「小さなUX改善案」は、Muse の計画提示後に Grok 自身が提案1・2・4を実装し、2026-11-28 に v1.79 として main へ反映された。提案3（トースト通知）は未実装で、やる場合は簡易版（リロード後表示）からが推奨）。
 
 ## 7. 禁止事項・注意
