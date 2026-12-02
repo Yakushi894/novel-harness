@@ -69,7 +69,7 @@ Web UI の「設定」画面から変更でき、即時反映されます（再�
 - **Max Tokens**（章概要作成／初期読み込み・指示書／本文／要約／2次修正ごと）
 - Temperature、2次修正モデルの目印、Synology Chat Webhook URL
 
-UI トークンも、LAN 内のみの利用なら不要です（環境変数 `UI_TOKEN` が空なら認証なし）。状態変更リクエストには CSRF 対策の Origin チェックがあり、プロキシ経由等でホストが一致しない場合は `UI_ALLOWED_ORIGINS`（カンマ区切り）で許可できます。
+UI トークンも、LAN 内のみの利用なら不要です（環境変数 `UI_TOKEN` が空なら認証なし）。状態変更リクエストには CSRF 対策の Origin チェックがあり、プロキシ経由等でホストが一致しない場合は `UI_ALLOWED_ORIGINS`（カンマ区切り）で許可できます。また、`UI_TOKEN` が空のときは DNS リバインディング対策として、IP アドレス・`localhost`・ドットを含まない名前・`.local` 以外のホスト名でのアクセスを拒否します。Tailscale の MagicDNS 名や独自ドメインで開く場合は `UI_ALLOWED_HOSTS`（カンマ区切りのホスト名）に追加してください。
 
 ## 使い方
 
