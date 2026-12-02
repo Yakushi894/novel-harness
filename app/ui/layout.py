@@ -31,6 +31,15 @@ def _fmt_tps(v):
 PHASE_STATE_LABEL = {"prefill": "読み込み中", "gen": "生成中", "wait": "応答待ち"}
 
 
+def fmt_dur(sec) -> str:
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"{sec}秒"
+    if sec < 3600:
+        return f"{sec // 60}分{sec % 60}秒"
+    return f"{sec // 3600}時間{sec % 3600 // 60}分"
+
+
 def _phase_text(work_id) -> str:
     """その作品の現在の処理フェーズ表示（例：第3章 本文を生成中・読み込み中（25秒））。"""
     label = db.get_live(f"live:phase:{work_id}", "")
@@ -41,7 +50,7 @@ def _phase_text(work_id) -> str:
     at = db.get_live(f"live:phase_at:{work_id}", "")
     if at:
         try:
-            elapsed = f"（{fmt_dur(int(time.time()) - int(float(at)))}）"
+            elapsed = f"（{fmt_dur(int(_time.time()) - int(float(at)))}）"
         except ValueError:
             pass
     return f"処理：{label}" + (f"・{state}" if state else "") + elapsed

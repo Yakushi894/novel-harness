@@ -44,3 +44,36 @@ def test_display_stage_stays_failed_without_recovery():
     _insert_job(w["id"], "outline", "failed")
     w = db.one("SELECT * FROM works WHERE id=?", (w["id"],))
     assert main._display_stage(w) == "failed"
+
+
+def test_phase_text_and_work_page_while_running():
+    """生成中（live:phase あり）の作品ページが落ちないこと（v1.100 の回帰）。
+
+    _phase_text が fmt_dur / time を引けず NameError になり、生成中の
+    作品ページが 500 になっていた（#16 段階2の移設時の依存漏れ）。
+    """
+    import time as _t
+
+    from fastapi.testclient import TestClient
+
+    import main
+    from ui import layout
+
+    w = make_work(num_chapters=1)
+    now = db.now()
+    db.run("INSERT INTO jobs(work_id, kind, status, payload, created_at, updated_at)"
+           " VALUES(?, 'body', 'running', '{}', ?, ?)", (w["id"], now, now))
+    db.set_live(f"live:phase:{w['id']}", "第1章 本文を生成中")
+    db.set_live(f"live:phase_state:{w['id']}", "gen")
+    db.set_live(f"live:phase_at:{w['id']}", str(int(_t.time()) - 65))
+    try:
+        text = layout._phase_text(w["id"])
+        assert "第1章 本文を生成中" in text and "1分" in text
+        r = TestClient(main.app).get(f"/works/{w['id']}")
+        assert r.status_code == 200
+        assert "処理：" in r.text
+    finally:
+        db.set_live(f"live:phase:{w['id']}", "")
+        db.set_live(f"live:phase_state:{w['id']}", "")
+        db.set_live(f"live:phase_at:{w['id']}", "")
+        db.run("DELETE FROM jobs WHERE work_id=?", (w["id"],))

@@ -105,8 +105,6 @@ def work_detail(work_id: int):
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,))
     jobs = db.q("SELECT * FROM jobs WHERE work_id=? ORDER BY id DESC LIMIT 10", (work_id,))
     arts = db.q("SELECT * FROM artifacts WHERE work_id=? ORDER BY id DESC LIMIT 50", (work_id,))
-    draft_model = db.get_setting(f"work:{work_id}:draft_model", "")
-    revise_model = db.get_setting(f"work:{work_id}:revise_model", "")
     analysis = pipeline.latest_artifact(work_id, None, "analysis")
 
     fanfic = int(w.get("fanfic") or 0) == 1

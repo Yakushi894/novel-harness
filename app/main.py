@@ -6,24 +6,13 @@
 import asyncio
 import hashlib
 import hmac
-import html
-import io
-import json
 import os
-import re
-import shutil
-import sqlite3
-import tempfile
-import time
-import zipfile
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
-from starlette.background import BackgroundTask
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 
 import db
-from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 import llm
 import pipeline
 from pipeline import _active_jobs, enqueue  # 実体は pipeline 側（#16 段階4）
