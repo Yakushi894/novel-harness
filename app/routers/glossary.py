@@ -1,5 +1,4 @@
 """用語集のルータ（#16 段階4で main.py から分離）。"""
-import re
 from fastapi import APIRouter, Form
 from fastapi.responses import RedirectResponse, PlainTextResponse
 import db
@@ -42,14 +41,17 @@ def glossary_view(term: str):
 
 
 def _delete_glossary_terms(terms):
-    """用語DBから消し、各作品の生成コンテキストに入っている用語メモ（成果物）も一緒に消す。"""
+    """用語DBから消し、各作品の生成コンテキストに入っている用語メモ（成果物）も一緒に消す。
+
+    メモの特定は pipeline.glossary_artifacts_for に任せる（ファイル名の完全一致＋
+    旧名は先頭行で本人確認）。名前の似た別用語のメモを巻き込まない（#27）。
+    """
+    rows = db.q("SELECT * FROM artifacts WHERE kind='glossary'")
     for term in terms:
         db.run("DELETE FROM glossary WHERE term=?", (term,))
-        fname = "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
-        for a in db.q("SELECT * FROM artifacts WHERE kind='glossary'"):
-            if a["path"].endswith(fname):
-                pipeline.remove_work_file(a["path"])  # 作品フォルダ外は消さない（#26）
-                db.run("DELETE FROM artifacts WHERE id=?", (a["id"],))
+        for a in pipeline.glossary_artifacts_for(term, rows):
+            pipeline.remove_work_file(a["path"])  # 作品フォルダ外は消さない（#26）
+            db.run("DELETE FROM artifacts WHERE id=?", (a["id"],))
 
 
 @router.post("/glossary/delete")
