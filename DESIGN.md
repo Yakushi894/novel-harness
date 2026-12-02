@@ -1153,3 +1153,8 @@ Issue #16 の段階4・段階5を実施し、モジュール分割は全段階�
 - ホスト名（MagicDNS 名・独自ドメイン）で UI を開いている環境は、適用後に `UI_ALLOWED_HOSTS` の設定が必要。README にも明記。
 - CI：`permissions: contents: read` を明示し、actions/checkout と actions/setup-python をコミット SHA で固定（タグ名はコメントに残置）。
 - 項目2（Cookie／試行制限）は #14 の決定どおり許容、項目3（非 root 化）は #13 の決定どおり見送り。テスト145件（test_host_allowlist を新設）。
+
+## 126. v2.7（#24：依存ライブラリの版上げ）
+- 既知の脆弱性がある依存を更新（Claude の PR #35、Grok 起票 #24）：fastapi 0.115.6→0.141.1（starlette の上限を外すため）、starlette を 1.10.0 に明示固定（Range ヘッダの O(n²) DoS＝CVE-2025-62727 等の修正。再現性のため上限なし指定ではなく CI と監査で確認した組に固定）、python-multipart 0.0.20→0.0.32。uvicorn・httpx は据え置き。
+- リリース時確認（Muse）：新しい仮想環境で依存を解決し直し、pip-audit で「既知の脆弱性なし」、pytest 145件全緑。vDSM の検証コンテナでも重点確認（画面表示・作品作成フォーム・素材アップロード・バックアップ取得）を実施。
+- Grok の v1.99 監査に始まる #22〜#28 は、本版で全件完了（v2.1〜v2.7）。
