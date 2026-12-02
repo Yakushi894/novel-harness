@@ -112,3 +112,10 @@ def test_restore_warns_about_outside_paths(tmp_path):
     assert r.status_code == 200
     assert "作品フォルダの外を指す成果物が" in r.text
     db.run("DELETE FROM artifacts WHERE work_id=999999")  # 共有 DB を元に戻す
+
+
+def test_valid_slug_rejects_trailing_newline():
+    # `$` は末尾の改行の手前にもマッチするため、fullmatch で判定する（Grok の指摘）
+    assert pipeline.valid_slug("abc-1")
+    assert not pipeline.valid_slug("abc-1\n")
+    assert not pipeline.valid_slug("a" * 201)
