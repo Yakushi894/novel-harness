@@ -117,3 +117,35 @@ def test_restore_rejects_newer_db(tmp_path):
     assert "新しい版" in r.text
     # 現在の DB は置き換わっていない
     assert db.one("SELECT id FROM works WHERE id=?", (w["id"],)) is not None
+
+
+def test_backup_db_is_consistent_during_writes(tmp_path):
+    """書き込みと並行してバックアップしても、zip 内の DB が整合している（#23）。"""
+    import sqlite3
+    import threading
+
+    stop = threading.Event()
+
+    def writer():
+        while not stop.is_set():
+            db.set_setting("test_backup_concurrent", "x" * 2000)
+
+    before = {f for f in os.listdir("/tmp") if f.endswith(".db")}
+    th = threading.Thread(target=writer)
+    th.start()
+    try:
+        r = _client().get("/backup")
+    finally:
+        stop.set()
+        th.join()
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        (tmp_path / "harness.db").write_bytes(z.read("harness.db"))
+    conn = sqlite3.connect(tmp_path / "harness.db")
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+    # スナップショット用の一時 DB が /tmp に残らない
+    after = {f for f in os.listdir("/tmp") if f.endswith(".db")}
+    assert after <= before
