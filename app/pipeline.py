@@ -165,13 +165,22 @@ def _partial_files(work, ch):
             os.path.join(d, f"ch{ch['number']:03d}_think.txt"))
 
 
+def write_text_atomic(path, text):
+    """ファイルを原子的（同じフォルダの一時ファイルに書いてから置き換え）に書く（#7）。
+
+    書き込み中のコンテナ停止・NAS 再起動で、本文ファイルが空／途中まで
+    にならないようにするための共通ヘルパー。
+    """
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text or "")
+    os.replace(tmp, path)
+
+
 def save_partial(work, ch, label, body, think):
     bp, tp = _partial_files(work, ch)
     for path, text in ((bp, body), (tp, think)):
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text or "")
-        os.replace(tmp, path)
+        write_text_atomic(path, text)
     db.set_setting("live:work_id", str(work["id"]))
     db.set_setting("live:chapter", str(ch["number"]))
     db.set_setting("live:label", label)
@@ -254,13 +263,37 @@ def save_artifact(work, chapter, kind, filename, text):
             old = None
         if old is not None and old != text:
             _save_backup(work, chapter, kind, old)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    db.run(
+    write_text_atomic(path, text)
+    new_id = db.run(
         "INSERT INTO artifacts(work_id, chapter_id, kind, path, created_at) VALUES(?,?,?,?,?)",
         (work["id"], chapter["id"] if chapter else None, kind, path, db.now()),
     )
+    # 同一 path の旧行は、ファイルが上書き方式で最新版しか指せないため
+    # 整理する（#7 の (a) 案）。順序は「書く→INSERT→旧行を消す」で、
+    # 途中で落ちても一覧から消えないようにする。plan は版数表示が
+    # 旧行数に依存する旧データがあるため、先に版数を書き戻す。
+    if kind == "plan" and chapter is not None:
+        preserve_plan_versions(work, chapter)
+    db.run("DELETE FROM artifacts WHERE path=? AND id<>?", (path, new_id))
     return path
+
+
+def migrate_artifact_rows():
+    """同一 path に複数行ある artifacts を、最新行だけ残して整理する（#7）。
+
+    起動時と復元後に冪等に実行する。plan は旧行を消す前に版数を書き戻す。
+    """
+    paths = db.q("SELECT path FROM artifacts GROUP BY path HAVING COUNT(*) > 1")
+    for r in paths:
+        rows = db.q("SELECT * FROM artifacts WHERE path=? ORDER BY id", (r["path"],))
+        keep = rows[-1]
+        if keep["kind"] == "plan" and keep["chapter_id"] is not None:
+            w = db.one("SELECT * FROM works WHERE id=?", (keep["work_id"],))
+            ch = db.one("SELECT * FROM chapters WHERE id=?", (keep["chapter_id"],))
+            if w and ch:
+                preserve_plan_versions(w, ch)
+        for old in rows[:-1]:
+            db.run("DELETE FROM artifacts WHERE id=?", (old["id"],))
 
 
 def latest_artifact(work_id, chapter_id, kind):
@@ -479,6 +512,7 @@ def _sync_plan_from_body(work, ch, actual_state):
         prev = dict(sections)
         sections["章終了時の状態"] = actual_state
         sections["次章開始状態"] = actual_state
+        preserve_plan_versions(work, ch)  # 旧データの版数を先に書き戻す（#7）
         _record_plan_sections(work, ch, prev, sections)
         save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
     nxt = db.one("SELECT * FROM chapters WHERE work_id=? AND number=?",
@@ -889,6 +923,29 @@ def plan_section_versions(chapter_id):
         return None
 
 
+def preserve_plan_versions(work, ch):
+    """旧データ（plan_sec_ver 未記録）の章の版数を、現在の plan 行数で書き戻す（#7）。
+
+    表示側は plan_sec_ver が無い章では plan の行数を版数の代用にしている。
+    同一 path の旧行整理で行数が減る前に、現在の件数を節ごとの版数として
+    記録しておくことで、整理後も版数表示が巻き戻らないようにする。冪等。
+    """
+    if plan_section_versions(ch["id"]) is not None:
+        return
+    row = db.one("SELECT COUNT(*) AS c FROM artifacts WHERE work_id=? "
+                 "AND chapter_id=? AND kind='plan'", (work["id"], ch["id"]))
+    total = row["c"] if row else 0
+    if total <= 1:
+        return
+    a = latest_artifact(work["id"], ch["id"], "plan")
+    sections = parse_plan(read_text(a["path"])) if a else {}
+    vers = {name: total for name in PLAN_SECTIONS
+            if (sections.get(name) or "").strip()}
+    if vers:
+        db.set_setting(f"plan_sec_ver:{ch['id']}",
+                       json.dumps(vers, ensure_ascii=False))
+
+
 def bump_body_version(chapter_id, kind):
     """本文の完成保存のたびに版数を数える（body_ver:<章ID> = {"draft": n, "final": n}）。
 
@@ -926,6 +983,7 @@ def plan_start_state(work, ch, chapters):
 
 
 def _save_plan(work, ch, sections):
+    preserve_plan_versions(work, ch)  # 旧データの版数を先に書き戻す（#7）
     _record_plan_sections(work, ch, get_plan(work, ch), sections)
     save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
     if sections.get("章終了時の状態"):

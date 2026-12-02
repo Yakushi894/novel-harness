@@ -114,6 +114,14 @@ def init_db():
         if "usage" not in jcols:
             c.execute("ALTER TABLE jobs ADD COLUMN usage TEXT DEFAULT ''")
             c.commit()
+        # 検索用インデックス（#7。冪等。#12 のスキーマ版管理へ移す際は
+        # そのまま版1の内容として吸収される想定）
+        c.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup "
+                  "ON artifacts(work_id, chapter_id, kind, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_work_status "
+                  "ON jobs(work_id, status)")
+        c.commit()
 
 
 def q(sql: str, args=()):

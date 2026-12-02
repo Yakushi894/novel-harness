@@ -956,3 +956,13 @@ CSRF 対策と UI トークン認証の強化（Issue #4、Claude 提案・Muse 
 - 素材取り込みの3箇所（作品作成・追加アップロード・単章モード）を共通関数に集約。作品作成では作品を作る前に検証し、読めない素材で作品だけが残らないようにした。cp932 と判定した場合はお知らせに「素材を Shift_JIS として読み込みました」を必須で出す。保存は従来どおり UTF-8 に統一。
 - テスト：`tests/test_upload_encoding.py` に6件追加（判定3種＋判定不能、作成時 CP932＋お知らせ、BOM 除去、上限拒否、単章モード）。
 - 自動テストは合計46件。
+
+## 104. v1.86 更新（2026-12-02）
+
+成果物（artifacts）まわりの整合性を改善した（Issue #7、Muse 実装。Grok・Claude のレビュー合意済みの方針）。
+
+- **インデックス追加**：`init_db` に `CREATE INDEX IF NOT EXISTS` で `artifacts(work_id, chapter_id, kind, id)` と `jobs(status, id)`・`jobs(work_id, status)` を追加（冪等。#12 のスキーマ版管理へ移す際は版1の内容として吸収される想定）。
+- **原子的書き込み**：共通ヘルパー `pipeline.write_text_atomic`（同じフォルダの一時ファイル＋`os.replace`）を新設し、`save_artifact` と `work_export_combined`（まとめ.txt）の直書きを置き換えた。既に原子的だった `save_partial` も同ヘルパーへ寄せた。書き込み中の停止・再起動で本文ファイルが空／途中にならない。
+- **同一 path の旧行整理（(a) 案）**：`save_artifact` は「原子的に書く → INSERT → 同一 path の旧行を削除」の順で、同じファイルを指す古い artifacts 行を残さない（従来は古い行を開いても最新版が表示される紛らわしさがあった）。backup は版ごとに別ファイルのため影響なし。本文の前版保持・復元は従来どおり。
+- **plan 版数の書き戻し移行**：旧データ（`plan_sec_ver` 未記録）の章は、表示側が plan の行数を版数の代用にしている。行整理で表示が巻き戻らないよう、`pipeline.preserve_plan_versions` が現在の行数を節ごとの版数として先に書き戻す。呼び出しは `_save_plan` / `_sync_plan_from_body` の記録前、`save_artifact` の削除前、起動時・復元後の移行（`pipeline.migrate_artifact_rows`、同一 path の重複を最新行だけに整理・冪等）の3経路。
+- テスト：`tests/test_artifacts.py` に5件追加（インデックスの存在、原子的書き込み＋旧行整理、plan 版数の保持、移行の冪等性、まとめ書き出しの原子性）。自動テストは合計51件。

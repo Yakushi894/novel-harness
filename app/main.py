@@ -28,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.85"
+APP_VERSION = "1.86"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -2360,8 +2360,7 @@ def work_export_combined(work_id: int):
         pipeline.add_notice(w, "書き出せる本文（final／下書き）がまだありません。")
         return RedirectResponse(f"/works/{work_id}", status_code=303)
     path = os.path.join(pipeline.work_dir(w["slug"]), "まとめ.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
+    pipeline.write_text_atomic(path, "\n".join(parts))
     pipeline.add_notice(w, f"まとめテキストを作品フォルダに書き出しました：{w['slug']}/まとめ.txt（全{used}章）。"
                            "フォルダ一覧の PHP から開けます。")
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -2725,6 +2724,7 @@ async def restore_upload(file: UploadFile = File(...)):
         pipeline.WORKER_PAUSED.clear()
     if restored_db:
         db.init_db()
+        pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
     body = f"""
     <div class='card'><h2>復元しました</h2>
     <p>DB：{'置き換えました' if restored_db else 'バックアップに含まれていませんでした'} ／
@@ -2737,5 +2737,6 @@ async def restore_upload(file: UploadFile = File(...)):
 @app.on_event("startup")
 def _startup():
     db.init_db()
+    pipeline.migrate_artifact_rows()  # 同一 path の旧行整理（#7・冪等）
     pipeline.ensure_alloc_v3()
     pipeline.start_worker()
