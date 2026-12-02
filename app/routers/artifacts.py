@@ -15,10 +15,7 @@ router = APIRouter()
 def artifact_delete(artifact_id: int):
     a = db.one("SELECT * FROM artifacts WHERE id=?", (artifact_id,))
     if a:
-        try:
-            os.remove(a["path"])
-        except OSError:
-            pass
+        pipeline.remove_work_file(a["path"])  # 作品フォルダ外は消さない（#26）
         db.run("DELETE FROM artifacts WHERE id=?", (artifact_id,))
         return RedirectResponse(f"/works/{a['work_id']}", status_code=303)
     return RedirectResponse("/", status_code=303)

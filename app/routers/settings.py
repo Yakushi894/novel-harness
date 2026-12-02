@@ -392,13 +392,22 @@ async def restore_upload(file: UploadFile = File(...)):
                 os.remove(upath)
     finally:
         pipeline.WORKER_PAUSED.clear()
+    warn = ""
     if restored_db:
         db.init_db()
         pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
+        # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
+        # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される
+        bad_art, bad_slug = pipeline.audit_paths()
+        if bad_art or bad_slug:
+            warn = ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダの外を指す成果物が "
+                    f"{bad_art} 件、不正な作品フォルダ名が {bad_slug} 件ありました。"
+                    "これらは読み取り・削除の対象外として扱います。"
+                    "心当たりのないバックアップなら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
     body = f"""
     <div class='card'><h2>復元しました</h2>
     <p>DB：{'置き換えました' if restored_db else 'バックアップに含まれていませんでした'} ／
-    生成ファイル：{restored_files} 件を書き戻しました。</p>
+    生成ファイル：{restored_files} 件を書き戻しました。</p>{warn}
     <p>確実のため、コンテナの再起動を推奨します。</p>
     <p><a href='/settings'>設定に戻る</a> ／ <a href='/'>トップへ</a></p></div>"""
     return page("復元完了", body)

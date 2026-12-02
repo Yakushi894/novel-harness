@@ -425,7 +425,11 @@ def work_delete(work_id: int):
         return RedirectResponse(f"/works/{work_id}", status_code=303)
     if w:
         import shutil
-        shutil.rmtree(os.path.join(pipeline.WORKS_DIR, w["slug"]), ignore_errors=True)
+        # 復元した DB の slug を無条件に信用しない（#26）：作成時の文字種に
+        # 合い、作品フォルダの内側を指す場合だけフォルダを消す。DB の行は消す
+        d = os.path.join(pipeline.WORKS_DIR, w["slug"] or "")
+        if pipeline.valid_slug(w["slug"]) and pipeline.within_works(d) and not os.path.islink(d):
+            shutil.rmtree(d, ignore_errors=True)
         for table in ("notices", "jobs", "artifacts", "chapters", "reviews"):
             db.run(f"DELETE FROM {table} WHERE work_id=?", (work_id,))
         db.run("DELETE FROM works WHERE id=?", (work_id,))

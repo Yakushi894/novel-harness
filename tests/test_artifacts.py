@@ -10,6 +10,12 @@ from conftest import make_chapter, make_work
 from fastapi.testclient import TestClient
 
 
+def _read(path):
+    # 作品フォルダ外（tmp_path）のファイルは pipeline.read_text では読めない（#26）ため直接読む
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def _rows(work_id, kind):
     return db.q("SELECT * FROM artifacts WHERE work_id=? AND kind=? ORDER BY id",
                 (work_id, kind))
@@ -106,7 +112,7 @@ def test_atomic_write_failure_keeps_original(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError):
         pipeline.write_text_atomic(path, "新しい本文")
-    assert pipeline.read_text(path) == "元の本文"
+    assert _read(path) == "元の本文"
     assert [f for f in os.listdir(tmp_path) if f.endswith(".tmp")] == []
 
 
@@ -128,7 +134,7 @@ def test_atomic_write_concurrent(tmp_path):
     for th in ths:
         th.join()
     assert errors == []
-    assert pipeline.read_text(path) in texts
+    assert _read(path) in texts
 
 
 def test_atomic_write_fsyncs(tmp_path, monkeypatch):
@@ -164,7 +170,7 @@ def test_atomic_write_keeps_existing_mode(tmp_path):
     os.chmod(path, 0o640)
     pipeline.write_text_atomic(path, "新しい本文")
     assert _mode(path) == 0o640
-    assert pipeline.read_text(path) == "新しい本文"
+    assert _read(path) == "新しい本文"
 
 
 def test_fix_private_file_modes_once(tmp_path, monkeypatch):

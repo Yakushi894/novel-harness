@@ -1,9 +1,9 @@
 """用語集のルータ（#16 段階4で main.py から分離）。"""
-import os
 import re
 from fastapi import APIRouter, Form
 from fastapi.responses import RedirectResponse, PlainTextResponse
 import db
+import pipeline
 from ui.layout import (esc, page)
 
 router = APIRouter()
@@ -48,10 +48,7 @@ def _delete_glossary_terms(terms):
         fname = "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
         for a in db.q("SELECT * FROM artifacts WHERE kind='glossary'"):
             if a["path"].endswith(fname):
-                try:
-                    os.remove(a["path"])
-                except OSError:
-                    pass
+                pipeline.remove_work_file(a["path"])  # 作品フォルダ外は消さない（#26）
                 db.run("DELETE FROM artifacts WHERE id=?", (a["id"],))
 
 

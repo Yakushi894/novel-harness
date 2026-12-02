@@ -149,7 +149,56 @@ def tail_chars():
 
 # ---------- 成果物まわり ----------
 
+# 作品フォルダ名（slug）の許容文字。作成時は英数字とハイフンだけで作る
+# （routers/works.py の create_work）。復元した DB の slug もこの規則で見る（#26）
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,199}$")
+
+
+def valid_slug(slug) -> bool:
+    """作品フォルダ名として安全か（`..` や `/` を含まない・#26）。"""
+    return isinstance(slug, str) and bool(_SLUG_RE.match(slug))
+
+
+def within_works(path) -> bool:
+    """path が作品フォルダ（WORKS_DIR）の内側か（シンボリックリンクは解決して判定・#26）。
+
+    復元した DB の artifacts.path を無条件に信用しないための関所。
+    読み取り（read_text）と削除（remove_work_file・作品削除）の直前で使う。
+    """
+    if not path or not isinstance(path, str):
+        return False
+    try:
+        base = os.path.realpath(WORKS_DIR)
+        target = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False
+    return target.startswith(base + os.sep)
+
+
+def remove_work_file(path) -> bool:
+    """作品フォルダ内のファイルだけを削除する（範囲外・リンクは消さない・#26）。"""
+    if not within_works(path) or os.path.islink(path):
+        return False
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def audit_paths():
+    """範囲外を指す artifacts 行と、不正な slug の作品を数える（復元直後の確認用・#26）。
+
+    自動では削除しない。戻り値は (範囲外の成果物行数, 不正な slug の作品数)。
+    """
+    bad_art = sum(1 for a in db.q("SELECT path FROM artifacts") if not within_works(a["path"]))
+    bad_slug = sum(1 for w in db.q("SELECT slug FROM works") if not valid_slug(w["slug"]))
+    return bad_art, bad_slug
+
+
 def work_dir(slug):
+    if not valid_slug(slug):
+        raise ValueError(f"作品フォルダ名が不正です：{slug!r}")
     d = os.path.join(WORKS_DIR, slug)
     for sub in ("source", "prompts", "drafts", "summaries", "revised", "final", "states", "thinking", "logs", "live", "plans"):
         os.makedirs(os.path.join(d, sub), exist_ok=True)
@@ -308,10 +357,7 @@ def _save_backup(work, chapter, target_kind, text):
                 "ORDER BY id DESC", (work["id"], chapter["id"]))
     same = [r for r in rows if f"_{target_kind}_" in os.path.basename(r["path"])]
     for r in same[10:]:
-        try:
-            os.remove(r["path"])
-        except OSError:
-            pass
+        remove_work_file(r["path"])
         db.run("DELETE FROM artifacts WHERE id=?", (r["id"],))
 
 
@@ -396,6 +442,9 @@ def decode_upload(raw: bytes):
 
 
 def read_text(path, limit=None):
+    """作品フォルダ内のテキストを読む。範囲外のパスは読まずに空文字を返す（#26）。"""
+    if not within_works(path):
+        return ""
     try:
         with open(path, encoding="utf-8") as f:
             t = f.read()
@@ -2147,10 +2196,7 @@ def do_regen_chapter(job, work):
                         _save_backup(work, ch, kind, old)
                 except OSError:
                     pass
-                try:
-                    os.remove(a["path"])
-                except OSError:
-                    pass
+                remove_work_file(a["path"])
                 db.run("DELETE FROM artifacts WHERE id=?", (a["id"],))
         if payload.get("with_state", True):
             update_state(work, ch, body, prev_state)
