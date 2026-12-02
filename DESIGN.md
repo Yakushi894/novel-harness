@@ -1082,3 +1082,14 @@ Issue #16（main.py のモジュール分割）の段階0・段階1を実施し�
 - **段階1（CSS・JS の切り出し）**：`app/ui/` パッケージを新設し、`ui/styles.py` に CSS、`ui/scripts.py` に POLL_SCRIPT／FOLD_SCRIPT／SIDEBAR_SCRIPT／UX_SCRIPT／DROP 系スクリプトを移した。main.py は import して使う（属性としても従来どおり参照可能）。移動は AST で代入文の範囲を正確に切り出して行い、スナップショットが無変更で一致することを確認した（＝描画結果はバイト単位で同一）。
 - 残りの段階（2＝layout、3＝helpers、4・5＝ルータ分割）は次版以降で順に実施する。
 - 自動テストは合計106件（スナップショット1件を追加）。
+
+## 116. v1.98 更新（2026-12-02）
+
+Issue #16 の段階2・段階3を実施した。あわせて #8 の取りこぼしを1件修正。
+
+- **段階2（layout）**：`page()`・`sidebar()` とその周辺（esc・_phase_text・_sidebar_status・_loaded_model_html・_fmt_tps・_age_text・_short_title・章ステータス系・PHASE_STATE_LABEL）を `app/ui/layout.py` へ分離。
+- **段階3（helpers）**：表示用ヘルパー群（STAGE_LABEL・FLOW_STEPS・計画節の表示・ジョブ表示・作品／章の表示部品・usage_html・status_html 等）を `app/ui/helpers.py` へ分離。依存は helpers → layout → core（db／llm）の一方向に統一し、main.py は両モジュールを再 export するため、従来の `main.<名前>` 参照（テスト含む）はそのまま動く。main.py は 2,859 行 → 1,926 行になった。
+- **#8 の取りこぼし修正**：live_state 分離（v1.95）の置換が二重引用符の記法だけを対象にしていたため、`_phase_text` 内の単一引用符で書かれた4か所（live:chapter／label／body_chars／think_chars）が settings 参照のまま残っていた。移行後は settings 側に値が無いため、v1.95・v1.96 では生成中のフェーズ表示で章番号・ラベル・文字数が空／0 になっていた（表示のみの問題で、生成やデータへの影響はない）。`db.get_live` へ是正し、再発防止として「app 配下のソースに settings 経由の live: アクセスが残っていないこと」を検査するテストを追加した。
+- スナップショットテストの正規化に版番号（novel-harness vX.Y）を追加し、版上げのたびに期待ファイルが変わらないようにした。
+- 自動テストは合計107件。
+- **追記（v1.98 の実コンテナ確認で発見・同版で修正）**：vDSM の実コンテナで sidebar.json の dyn-side が空になる回帰を確認した。原因は2つ。(1) layout へ移した `_sidebar_status` が `pipeline.ctx_window()` を使うのに layout 側に pipeline の import が無く、例外が握りつぶされていた（スナップショットはサイドバーを伏せるため検出できなかった）。layout に pipeline を追加（依存方向 ui → core の範囲内）。(2) live: の取りこぼしがさらに2か所あった：`_sidebar_status` の最終呼び出し時刻の読み（live:call_at／live:at をループ変数経由で get_setting）と、pipeline の途中経過クリア時の書き込み（live:work_id 等をループ変数経由で set_setting）。いずれもループ変数経由のため従来の正規表現置換と初版のガードテストをすり抜けていた。両方を get_live／set_live へ是正し、ガードテストに「live: を含むタプルを回すループの本体に _setting( が無いこと」の検査を追加した。影響はいずれも表示系のみ（サイドバーの Fill・最終更新・生成中表示）。

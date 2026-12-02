@@ -169,3 +169,24 @@ def test_live_accessors_roundtrip():
     assert db.get_live("live:test:absent", "既定") == "既定"
     # 設定テーブル側には書かれていない
     assert db.get_setting("live:test:roundtrip", "") == ""
+
+
+def test_no_live_keys_via_settings_in_sources():
+    """live:* は live_state 表専用（#8）。settings 経由の残存をソースで防ぐ。"""
+    import os
+    import re
+
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")
+    pat = re.compile(r"(?:get|set)_setting\(f?['\"]live:")
+    loop_pat = re.compile(r"for\s+\w+\s+in\s*\(([^)]*)\)", re.S)
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if name.endswith(".py"):
+                src = open(os.path.join(dirpath, name), encoding="utf-8").read()
+                assert not pat.search(src), f"{name} に settings 経由の live: アクセスが残っています"
+                # ループ変数経由（live: のタプルを回して _setting に渡す形）も防ぐ
+                for m in loop_pat.finditer(src):
+                    if "live:" in m.group(1):
+                        body = src[m.end():m.end() + 200]
+                        assert "_setting(" not in body, \
+                            f"{name} にループ変数経由の live: アクセスが残っています"

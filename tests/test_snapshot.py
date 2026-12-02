@@ -29,6 +29,7 @@ def _normalize(s):
     s = re.sub(r"\d{4}[-/]\d{2}[-/]\d{2} \d{2}:\d{2}(:\d{2})?", "DT", s)
     s = re.sub(r"/tmp/nh-test-\w+", "/TMP", s)  # テスト用一時ディレクトリ
     s = re.sub(r"\d+分前|\d+時間前|\d+日前|\d+秒前|たった今", "AGE", s)
+    s = re.sub(r"novel-harness v\d+\.\d+", "novel-harness vX.Y", s)  # 版番号は毎回変わる
     return s
 
 

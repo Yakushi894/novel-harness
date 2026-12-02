@@ -275,7 +275,7 @@ def clear_partial(work, ch):
             and db.get_live("live:chapter", "") == str(ch["number"]):
         for k in ("live:work_id", "live:chapter", "live:label",
                   "live:body_chars", "live:think_chars", "live:at"):
-            db.set_setting(k, "")
+            db.set_live(k, "")
 
 
 def progress_writer(work, ch, label, base_body=""):
