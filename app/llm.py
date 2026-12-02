@@ -270,6 +270,7 @@ def retry_wait(attempt):
 
 def _is_retryable(e):
     """通信断リトライの対象か（#6）。対象は接続失敗・途中切断・502/503/504 のみ。
+    接続先 URL の形式誤りなど、設定の誤りによる失敗は対象外。
 
     httpx.TimeoutException は HTTPError のサブクラスだが、長時間待った
     タイムアウトまで再試行しないよう明示的に除外する。ループ検出と
@@ -283,6 +284,10 @@ def _is_retryable(e):
         return True
     if isinstance(e, httpx.HTTPStatusError):
         return e.response is not None and e.response.status_code in (502, 503, 504)
+    # 設定の誤り（接続先 URL の http/https の書き間違い等）や送る側の不正は、
+    # 待っても直らないので再試行しない（既定で計約6分待ってから失敗していた）
+    if isinstance(e, (httpx.UnsupportedProtocol, httpx.LocalProtocolError)):
+        return False
     return isinstance(e, httpx.TransportError)
 
 

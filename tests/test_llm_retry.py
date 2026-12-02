@@ -205,3 +205,33 @@ def test_contextvars_isolation():
     assert seen["initial"] == ""       # 別コンテキストでは既定値
     assert seen["sink"] is None
     assert llm.LAST_THINKING.get() == "外側"  # 外側は汚染されない
+
+
+@pytest.mark.parametrize("exc", [
+    httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://' protocol."),
+    httpx.LocalProtocolError("Illegal header value"),
+])
+def test_no_retry_on_configuration_errors(monkeypatch, exc):
+    """接続先 URL の書き間違いなど、待っても直らない失敗は再試行しない。"""
+    calls = {"once": 0}
+    notices = []
+
+    def once(payload, timeout_s):
+        calls["once"] += 1
+        raise exc
+
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once", once)
+    llm.RETRY_NOTICE.set(lambda a, t, w, c, p: notices.append(a))
+    with pytest.raises(Exception):
+        llm.chat("m", "sys", "user")
+    assert calls["once"] == 1
+    assert notices == []
+
+
+def test_is_retryable_classification():
+    assert llm._is_retryable(httpx.ConnectError("refused", request=_req()))
+    assert llm._is_retryable(httpx.RemoteProtocolError("peer closed", request=_req()))
+    assert not llm._is_retryable(httpx.UnsupportedProtocol("no scheme"))
+    assert not llm._is_retryable(httpx.LocalProtocolError("bad header"))
+    assert not llm._is_retryable(httpx.ReadTimeout("timeout", request=_req()))

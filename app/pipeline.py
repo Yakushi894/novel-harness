@@ -893,13 +893,14 @@ _PARSE_ZW = {ord(c): None for c in "\u200b\u200c\u200d\ufeff"}
 _PARSE_FW_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
 
 
-def _normalize_parse_text(text):
-    """パース前の正規化（#9）：改行の統一・ゼロ幅文字の除去・全角数字の半角化。
+def _parse_display_text(text):
+    """パース前の正規化（#9）のうち、保存してよいものだけ：改行の統一とゼロ幅文字の除去。
 
-    見出し検出の取りこぼしを減らすためのもので、パースに使う写しにだけ適用する。
+    全角数字の半角化は見出し検出の写しにだけ行い（parse_outline_text）、
+    保存する本文・タイトルはこの文字列から切り出す（文面を書き換えない）。
     """
     t = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    return t.translate(_PARSE_ZW).translate(_PARSE_FW_DIGITS)
+    return t.translate(_PARSE_ZW)
 
 
 def parser_retry_enabled():
@@ -907,49 +908,71 @@ def parser_retry_enabled():
     return db.get_setting("parser_retry", "1") != "0"
 
 
+_PARSE_CH_NUM = r"(\d+|[一二三四五六七八九十]+)"
+
+
+def _parse_ch_num(s):
+    """見出しの章番号（算用数字または漢数字）を数字の文字列にする。読めなければ None。"""
+    if s.isdigit():
+        return s
+    n = _kanji_to_int(s)
+    return str(n) if n else None
+
+
 def parse_outline_text(text, expected=None):
     """概要テキストから (章番号, タイトル, 本文) を抽出する。形式の揺れに強くする。
 
     見出しは「行頭の第N章 タイトル」に限定する（markdown の # や字下げは許容）。
     本文中に現れる「第N章」への言及で章が割れて概要が化けるのを防ぐため。
-    漢数字（第十章など）は先に数字へ正規化し、数字表記と混在しても
-    取りこぼさない（従来は数字表記が1つでもあると漢数字の章を落としていた）。
+    漢数字（第十章など）の見出しも数字と同じに扱い、混在しても取りこぼさない。
     【第N章】の括弧つき見出しも許容する。「1. タイトル」形式は、第N章の
     見出しが1つも無く、見つかった番号が 1..expected と完全一致する場合
     だけ採用する（本文中の番号付き箇条書きを章と誤認しないため・#9）。
+
+    見出しの検出は正規化した写し（全角数字を半角化）で行い、タイトルと本文は
+    正規化前の文字列から同じ位置で切り出す。概要の文面（「２０歳」など）や
+    本文中の「第三章」への言及を書き換えずに保存するため。
     """
-    text = _normalize_parse_text(text)
+    disp = _parse_display_text(text)
+    t = disp.translate(_PARSE_FW_DIGITS)  # 1文字→1文字なので disp と位置が一致する
 
-    def _sub(m):
-        n = _kanji_to_int(m.group(1))
-        return f"第{n}章" if n else m.group(0)
-
-    t = re.sub(r"第([一二三四五六七八九十]+)章", _sub, text)
-    heads = list(re.finditer(r"^[ \t#＃>]*【?第(\d+)章】?[ 　:：]*(.*?)[ \t]*$", t, flags=re.M))
-    if heads:
+    def _sections(matches, num_group, title_group):
+        heads = [(m, _parse_ch_num(m.group(num_group))) for m in matches]
+        heads = [(m, n) for m, n in heads if n]
         out = []
-        for i, h in enumerate(heads):
-            end = heads[i + 1].start() if i + 1 < len(heads) else len(t)
-            out.append((h.group(1), h.group(2).strip("* 　"), t[h.end():end].strip()))
+        for i, (m, n) in enumerate(heads):
+            end = heads[i + 1][0].start() if i + 1 < len(heads) else len(t)
+            title = disp[m.start(title_group):m.end(title_group)]
+            out.append((n, title.strip("* 　"), disp[m.end():end].strip()))
+        return out
+
+    heads = list(re.finditer(
+        r"^[ \t#＃>]*【?第" + _PARSE_CH_NUM + r"章】?[ 　:：]*(.*?)[ \t]*$", t, flags=re.M))
+    out = _sections(heads, 1, 2)
+    if out:
         return out
     if expected:
         nheads = list(re.finditer(r"^(\d+)[.．][ 　]+(.+?)[ \t]*$", t, flags=re.M))
         if [int(h.group(1)) for h in nheads] == list(range(1, expected + 1)):
-            out = []
-            for i, h in enumerate(nheads):
-                end = nheads[i + 1].start() if i + 1 < len(nheads) else len(t)
-                out.append((h.group(1), h.group(2).strip("* 　"), t[h.end():end].strip()))
-            return out
+            return _sections(nheads, 1, 2)
     # 行頭見出しが無い形式向けの従来フォールバック
-    found = re.findall(r"第(\d+)章[ 　]*(.*?)\n(.*?)(?=第\d+章|\Z)", t, re.S)
+    found = []
+    for m in re.finditer(r"第" + _PARSE_CH_NUM + r"章[ 　]*(.*?)\n(.*?)(?=第(?:\d+|[一二三四五六七八九十]+)章|\Z)",
+                         t, re.S):
+        n = _parse_ch_num(m.group(1))
+        if n:
+            found.append((n, disp[m.start(2):m.end(2)], disp[m.start(3):m.end(3)]))
     if found:
         return found
-    parts = re.split(r"^.*第(\d+)章[ 　]*(.*?)$", t, flags=re.M)
     out = []
-    it = iter(parts[1:])
-    for num, title, body in zip(it, it, it):
+    lines = [(m, _parse_ch_num(m.group(1))) for m in
+             re.finditer(r"^.*第" + _PARSE_CH_NUM + r"章[ 　]*(.*?)$", t, flags=re.M)]
+    lines = [(m, n) for m, n in lines if n]
+    for i, (m, n) in enumerate(lines):
+        end = lines[i + 1][0].start() if i + 1 < len(lines) else len(t)
+        body = disp[m.end():end]
         if body.strip():
-            out.append((num, title, body))
+            out.append((n, disp[m.start(2):m.end(2)], body))
     return out
 
 
@@ -1093,8 +1116,12 @@ def parse_plan(text):
     「章終了時の状態」が冒頭の「# 現在の状態」だけで切れてしまう。
     見出しの表記ゆれ（全角の ＃＃・【】括弧・末尾コロン・1文字の誤字）は
     _plan_section_name で吸収する（#9）。
+
+    節見出しに数字は含まれないため、全角数字の半角化はしない（改行の統一と
+    ゼロ幅文字の除去だけ）。半角化すると、保存し直した計画の本文（「２０歳」
+    など）が書き換わり、そのまま本文生成の指示に入ってしまう。
     """
-    t = _plan_bare_headings(_normalize_parse_text(text))
+    t = _plan_bare_headings(_parse_display_text(text))
     sections = {}
     current = None
     for p in re.split(r"^(?:##|＃＃)\s*", t, flags=re.M):
