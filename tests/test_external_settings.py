@@ -29,9 +29,14 @@ def _clear():
 
 @pytest.fixture(autouse=True)
 def _reset():
+    # /settings への POST はチェックボックス系（parser_retry 等）も書き換えるため、
+    # 設定表を丸ごと控えて戻す（共有テスト DB で後続のテストに漏らさない）
+    saved = [(r["key"], r["value"]) for r in db.q("SELECT key, value FROM settings")]
     _clear()
     yield
-    _clear()
+    db.run("DELETE FROM settings")
+    for k, v in saved:
+        db.set_setting(k, v)
 
 
 def _client():
