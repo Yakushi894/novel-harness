@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import os
 
 from fastapi import FastAPI, Form, Request
@@ -147,8 +148,45 @@ def _origin_ok(request: Request) -> bool:
     return bool(host) and host == (request.headers.get("host") or "")
 
 
+# DNS リバインディング対策（#28）：UI_TOKEN が空（既定）のときは、Host ヘッダが
+# 「IP アドレスの直書き」「localhost」「ドットを含まない名前（例：nas）」
+# 「.local（mDNS）」「UI_ALLOWED_HOSTS に列挙した名前」のどれかである場合だけ通す。
+# リバインディング攻撃では Host が攻撃者の公開ドメイン名になるため、設定なしで
+# 防げる。Tailscale の MagicDNS 名・独自ドメイン・リバースプロキシ経由で使う
+# 場合は UI_ALLOWED_HOSTS（カンマ区切りのホスト名。ポートは不要）に足す。
+# UI_TOKEN を設定している場合は Cookie（SameSite=Lax）とセッション値で守られて
+# いるため、この検査は行わない。
+ALLOWED_HOSTS = {h.strip().lower().rstrip(".") for h in
+                 os.environ.get("UI_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
+def _host_ok(request: Request) -> bool:
+    if UI_TOKEN:
+        return True
+    raw = request.headers.get("host") or ""
+    try:
+        hostname = (urlsplit("//" + raw).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    if hostname == "localhost" or "." not in hostname or hostname.endswith(".local"):
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        pass
+    return hostname in ALLOWED_HOSTS
+
+
 @app.middleware("http")
 async def auth_mw(request: Request, call_next):
+    if request.url.path != "/health" and not _host_ok(request):
+        return PlainTextResponse(
+            "Forbidden: host not allowed（このホスト名ではアクセスできません。"
+            "IP アドレスで開くか、環境変数 UI_ALLOWED_HOSTS にホスト名を追加してください）",
+            status_code=403)
     if request.method in _STATE_METHODS and not _origin_ok(request):
         return PlainTextResponse("Forbidden: origin mismatch", status_code=403)
     if request.url.path in ("/login", "/health") or authed(request):
