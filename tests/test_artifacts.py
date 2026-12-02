@@ -1,9 +1,11 @@
-"""成果物（artifacts）のインデックス・原子的書き込み・旧行整理のテスト（Issue #7）。"""
+"""成果物（artifacts）のインデックス・原子的書き込み・旧行整理のテスト（Issue #7・#18）。"""
 import os
+import threading
 
 import db
 import main
 import pipeline
+import pytest
 from conftest import make_chapter, make_work
 from fastapi.testclient import TestClient
 
@@ -52,6 +54,11 @@ def test_plan_versions_preserved_when_rows_cleaned():
     db.set_setting(f"plan_sec_ver:{ch['id']}", "")
     assert pipeline.plan_section_versions(ch["id"]) is None
     assert len(_rows(w["id"], "plan")) == 3
+    # 実運用の順序どおり、まず起動時移行で書き戻し＋整理する（#18 で一本化）
+    pipeline.migrate_artifact_rows()
+    assert len(_rows(w["id"], "plan")) == 1
+    vers = pipeline.plan_section_versions(ch["id"])
+    assert vers is not None and vers["詳細概要"] == 3
     # 1節だけ変えて保存し直す
     sections2 = dict(sections)
     sections2["章内容詳細"] = "作り直した内容詳細"
@@ -87,3 +94,51 @@ def test_export_combined_atomic():
     path = os.path.join(pipeline.work_dir(w["slug"]), "まとめ.txt")
     assert "下書き本文" in pipeline.read_text(path)
     assert not os.path.exists(path + ".tmp")
+
+
+def test_atomic_write_failure_keeps_original(tmp_path, monkeypatch):
+    path = str(tmp_path / "body.txt")
+    pipeline.write_text_atomic(path, "元の本文")
+
+    def boom(src, dst):
+        raise OSError("simulated failure")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        pipeline.write_text_atomic(path, "新しい本文")
+    assert pipeline.read_text(path) == "元の本文"
+    assert [f for f in os.listdir(tmp_path) if f.endswith(".tmp")] == []
+
+
+def test_atomic_write_concurrent(tmp_path):
+    path = str(tmp_path / "body.txt")
+    texts = ("A" * 2000, "B" * 2000)
+    errors = []
+
+    def writer(t):
+        try:
+            for _ in range(30):
+                pipeline.write_text_atomic(path, t)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    ths = [threading.Thread(target=writer, args=(t,)) for t in texts]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    assert errors == []
+    assert pipeline.read_text(path) in texts
+
+
+def test_atomic_write_fsyncs(tmp_path, monkeypatch):
+    calls = []
+    real_fsync = os.fsync
+
+    def counting(fd):
+        calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting)
+    pipeline.write_text_atomic(str(tmp_path / "x.txt"), "本文")
+    assert len(calls) >= 1

@@ -86,3 +86,12 @@ def test_single_act_with_cp932_file():
                        follow_redirects=False)
     assert r.status_code == 303
     assert _source_text(w["id"]) == JP
+
+
+def test_upload_empty_file_rejected():
+    w = make_work()
+    r = _client().post(f"/works/{w['id']}/upload",
+                       files={"file": ("empty.txt", b"")},
+                       follow_redirects=False)
+    assert r.status_code == 400
+    assert _source_text(w["id"]) is None

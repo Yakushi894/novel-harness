@@ -9,6 +9,7 @@
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -166,15 +167,35 @@ def _partial_files(work, ch):
 
 
 def write_text_atomic(path, text):
-    """ファイルを原子的（同じフォルダの一時ファイルに書いてから置き換え）に書く（#7）。
+    """ファイルを原子的（同じフォルダの一時ファイルに書いてから置き換え）に書く（#7・#18）。
 
-    書き込み中のコンテナ停止・NAS 再起動で、本文ファイルが空／途中まで
-    にならないようにするための共通ヘルパー。
+    一時ファイル名は mkstemp で一意にする（ワーカーと画面操作が同じ
+    ファイルを同時に保存しても衝突しない）。置き換え前に fsync し、
+    電源断でも「置き換えだけ記録されて中身が無い」長さ0のファイルが
+    残らないようにする。置き換え後のフォルダ fsync はベストエフォート
+    （失敗しても書き込み自体は成功扱い）。例外時は一時ファイルを消す。
     """
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text or "")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text or "")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 def save_partial(work, ch, label, body, think):
@@ -283,17 +304,17 @@ def migrate_artifact_rows():
 
     起動時と復元後に冪等に実行する。plan は旧行を消す前に版数を書き戻す。
     """
-    paths = db.q("SELECT path FROM artifacts GROUP BY path HAVING COUNT(*) > 1")
+    paths = db.q("SELECT path, MAX(id) AS keep_id FROM artifacts "
+                 "GROUP BY path HAVING COUNT(*) > 1")
     for r in paths:
-        rows = db.q("SELECT * FROM artifacts WHERE path=? ORDER BY id", (r["path"],))
-        keep = rows[-1]
-        if keep["kind"] == "plan" and keep["chapter_id"] is not None:
+        keep = db.one("SELECT * FROM artifacts WHERE id=?", (r["keep_id"],))
+        if keep and keep["kind"] == "plan" and keep["chapter_id"] is not None:
             w = db.one("SELECT * FROM works WHERE id=?", (keep["work_id"],))
             ch = db.one("SELECT * FROM chapters WHERE id=?", (keep["chapter_id"],))
             if w and ch:
                 preserve_plan_versions(w, ch)
-        for old in rows[:-1]:
-            db.run("DELETE FROM artifacts WHERE id=?", (old["id"],))
+        db.run("DELETE FROM artifacts WHERE path=? AND id<?",
+               (r["path"], r["keep_id"]))
 
 
 def latest_artifact(work_id, chapter_id, kind):
@@ -512,7 +533,6 @@ def _sync_plan_from_body(work, ch, actual_state):
         prev = dict(sections)
         sections["章終了時の状態"] = actual_state
         sections["次章開始状態"] = actual_state
-        preserve_plan_versions(work, ch)  # 旧データの版数を先に書き戻す（#7）
         _record_plan_sections(work, ch, prev, sections)
         save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
     nxt = db.one("SELECT * FROM chapters WHERE work_id=? AND number=?",
@@ -929,6 +949,9 @@ def preserve_plan_versions(work, ch):
     表示側は plan_sec_ver が無い章では plan の行数を版数の代用にしている。
     同一 path の旧行整理で行数が減る前に、現在の件数を節ごとの版数として
     記録しておくことで、整理後も版数表示が巻き戻らないようにする。冪等。
+    呼び出しは、旧行を消す場所（save_artifact と migrate_artifact_rows）に
+    一本化している（#18）。plan の行は章ごとに常に同一 path なので、
+    複数行ある章は必ず移行の対象になり、起動時・復元後の移行が先に走る。
     """
     if plan_section_versions(ch["id"]) is not None:
         return
@@ -983,7 +1006,6 @@ def plan_start_state(work, ch, chapters):
 
 
 def _save_plan(work, ch, sections):
-    preserve_plan_versions(work, ch)  # 旧データの版数を先に書き戻す（#7）
     _record_plan_sections(work, ch, get_plan(work, ch), sections)
     save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
     if sections.get("章終了時の状態"):

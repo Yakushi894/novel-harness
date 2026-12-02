@@ -28,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.86"
+APP_VERSION = "1.87"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -1767,6 +1767,8 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
         return PlainTextResponse(
             f"素材ファイルが大きすぎます（上限 {pipeline.UPLOAD_MAX_BYTES // (1024 * 1024)}MB）",
             status_code=400)
+    if not raw:
+        return PlainTextResponse("空のファイルです", status_code=400)
     try:
         text, enc = pipeline.decode_upload(raw)
     except ValueError as e:
