@@ -19,9 +19,12 @@ def test_safe_source_name():
     assert pipeline.safe_source_name(None) == "source.txt"
     assert pipeline.safe_source_name(".env") == "_env"
     assert "/" not in pipeline.safe_source_name("../../x.txt")
-    for bad in ("..", ".", "___"):
+    for bad in ("..", ".", "..."):
         with pytest.raises(ValueError):
             pipeline.safe_source_name(bad)
+    # 記号だけの名前は修正前どおり保存できる（拒否はドットだけの名前に限る）
+    assert pipeline.safe_source_name("★★") == "_"
+    assert pipeline.safe_source_name("★★.txt") == "_.txt"
     long_jp = pipeline.safe_source_name("あ" * 300 + ".txt")
     assert len(long_jp.encode("utf-8")) <= pipeline.SOURCE_NAME_MAX_BYTES
     assert long_jp.endswith(".txt")
