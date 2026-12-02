@@ -1093,3 +1093,13 @@ Issue #16 の段階2・段階3を実施した。あわせて #8 の取りこぼ�
 - スナップショットテストの正規化に版番号（novel-harness vX.Y）を追加し、版上げのたびに期待ファイルが変わらないようにした。
 - 自動テストは合計107件。
 - **追記（v1.98 の実コンテナ確認で発見・同版で修正）**：vDSM の実コンテナで sidebar.json の dyn-side が空になる回帰を確認した。原因は2つ。(1) layout へ移した `_sidebar_status` が `pipeline.ctx_window()` を使うのに layout 側に pipeline の import が無く、例外が握りつぶされていた（スナップショットはサイドバーを伏せるため検出できなかった）。layout に pipeline を追加（依存方向 ui → core の範囲内）。(2) live: の取りこぼしがさらに2か所あった：`_sidebar_status` の最終呼び出し時刻の読み（live:call_at／live:at をループ変数経由で get_setting）と、pipeline の途中経過クリア時の書き込み（live:work_id 等をループ変数経由で set_setting）。いずれもループ変数経由のため従来の正規表現置換と初版のガードテストをすり抜けていた。両方を get_live／set_live へ是正し、ガードテストに「live: を含むタプルを回すループの本体に _setting( が無いこと」の検査を追加した。影響はいずれも表示系のみ（サイドバーの Fill・最終更新・生成中表示）。
+
+## 117. v1.99 更新（2026-12-02）
+
+Issue #16 の段階4・段階5を実施し、モジュール分割は全段階完了した。
+
+- **段階4（独立ルータ）**：`app/routers/` パッケージを新設。downloads（書き出し）・settings（設定＋バックアップ／復元）・glossary（用語集）・artifacts（成果物）・live（逐次表示 JSON）を分離。あわせて `enqueue`／`_active_jobs` を pipeline へ移し（ジョブ投入はワーカーと同じモジュールが正本）、`APP_VERSION`／Docker Hub URL を新設の `app/meta.py` へ移した。
+- **段階5（works／chapters ルータ）**：作品まわり（トップ・作成・詳細・範囲生成・単章モード等）と章まわり（章ページ・各種再生成・修正要綱フロー等）を `routers/works.py`・`routers/chapters.py` へ分離。
+- main.py は 2,859 行（分割前）→ **421 行**（アプリ生成・認証・/health・ログイン・起動処理・ルータ登録のみ）。依存方向は routers → ui → core（db／pipeline／llm／jobs_meta／meta）の一方向を維持。
+- 検証：自動テスト107件全緑、スナップショット無変更（描画はバイト単位で同一）、**分割前（v1.98）とルート表（パス＋メソッドの一覧）が完全一致**することを機械比較で確認。
+- AI_SPEC の構成表と版表記を v1.99 時点に更新した。

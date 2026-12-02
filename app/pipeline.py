@@ -2547,3 +2547,27 @@ def start_worker():
     t = threading.Thread(target=worker_loop, daemon=True)
     t.start()
     WORKER_THREAD = t
+
+
+# --- ジョブ投入（旧 main.py から移設：#16 段階4） ---
+
+
+def enqueue(work_id: int, kind: str, payload: dict | None = None):
+    """ジョブをキューに入れる。同じ作品・工程・対象が実行待ち／実行中なら、
+    二重押し（連打・フォーム再送信）による多重ジョブを防ぐため追加しない。
+    終了済みの工程は従来どおり再実行できる。"""
+    payload_json = db.dumps(payload or {})
+    dup = db.one("SELECT id FROM jobs WHERE work_id=? AND kind=? AND payload=?"
+                 " AND status IN ('queued','running') LIMIT 1",
+                 (work_id, kind, payload_json))
+    if dup:
+        return
+    db.run("INSERT INTO jobs(work_id, kind, status, payload, created_at, updated_at)"
+           " VALUES(?,?,'queued',?,?,?)",
+           (work_id, kind, payload_json, db.now(), db.now()))
+
+
+def _active_jobs(work_id):
+    """実行中・待機中のジョブ（削除ガード用・#11）。"""
+    return db.q("SELECT * FROM jobs WHERE work_id=? "
+                "AND status IN ('queued','running') ORDER BY id", (work_id,))

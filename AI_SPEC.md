@@ -4,7 +4,7 @@
 人間向けの使い方は `README.md`、設計と版ごとの変更履歴は `DESIGN.md`（版ごとに節を追加していく）を見てください。
 この文書には「どう作るか・どう検証するか・どうリリースするか」の手順と、踏みやすい地雷を集約します。
 
-最終更新：2026-12-02（v1.95 時点）
+最終更新：2026-12-02（v1.99 時点）
 
 ---
 
@@ -26,8 +26,15 @@
 
 | パス | 役割 |
 |---|---|
-| `app/main.py` | FastAPI アプリ本体。画面（HTML 生成・CSS・インライン JS）、エンドポイント、ジョブ投入口、ライブ更新（live.json） |
-| `app/pipeline.py` | 生成パイプライン本体。ジョブハンドラ、状態チェーン、成果物の保存、お知らせ、ワーカー |
+| `app/main.py` | FastAPI アプリの土台のみ（アプリ生成・認証ミドルウェア・/health・ログイン・起動処理・ルータ登録）。421 行（v1.99 で #16 の分割完了） |
+| `app/meta.py` | `APP_VERSION` と Docker Hub URL の正本 |
+| `app/jobs_meta.py` | ジョブ種別の表示名の正本（#8） |
+| `app/ui/styles.py` / `app/ui/scripts.py` | CSS とインライン JS の定数（#16 段階1） |
+| `app/ui/layout.py` | `page()`・`sidebar()` とレイアウト周辺（#16 段階2） |
+| `app/ui/helpers.py` | 表示用ヘルパー群（#16 段階3）。依存は helpers → layout → core の一方向 |
+| `app/routers/works.py` / `chapters.py` | 作品・章のエンドポイント（#16 段階5） |
+| `app/routers/downloads.py` / `settings.py` / `glossary.py` / `artifacts.py` / `live.py` | 書き出し・設定とバックアップ／用語集・成果物・逐次表示 JSON のエンドポイント（#16 段階4） |
+| `app/pipeline.py` | 生成パイプライン本体。ジョブハンドラ、状態チェーン、成果物の保存、お知らせ、ワーカー、ジョブ投入（enqueue） |
 | `app/llm.py` | XeStrata へのクライアント。ストリーミング、ループ検出、/slots 取得、トークン実測 |
 | `app/prompts.py` | プロンプト定義一式 |
 | `app/db.py` | SQLite アクセス層（works / chapters / jobs / artifacts / notices / settings） |
@@ -42,7 +49,7 @@
 | `docker-compose.dev.yml` | vDSM 検証用（`image: novel-harness:latest` ＋ `build: .`） |
 | `docker-compose.yml` | 本番用（Hub イメージ参照） |
 
-バージョンの正本は `app/main.py` の `APP_VERSION`。設定画面フッターに「novel-harness vX.Y」と出る。
+バージョンの正本は `app/meta.py` の `APP_VERSION`。設定画面フッターに「novel-harness vX.Y」と出る。
 
 ## 3. 開発・検証の作法
 
