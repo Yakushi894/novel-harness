@@ -15,7 +15,7 @@ A controller container that runs novel generation **entirely on your local netwo
 Workspaces are **per story**: one workspace per story/document; a new story gets its own workspace. Each workspace follows a fixed pipeline:
 
 1. **Load source**: Enter the concept and settings, or upload an existing text file (e.g. .txt) as source material for a continuation. Uploaded documents can be run through **initial document analysis**: the model extracts a foundation brief (premise, characters, plot so far, style and viewpoint, open threads) that is then included in every later generation step.
-2. **Next-chapter content**: Generate all chapter outlines in one pass, then edit and approve them in the Web UI. An "expand chapters" step then chains per chapter: detailed outline, start state, end-state target, detailed content, end state, and next chapter's start state (plus an ending state for the final chapter); after body generation the plan's states sync to the actual text. Extra instructions regenerate that chapter onward, and once approved, the following chapters can be regenerated too.
+2. **Next-chapter content**: Generate all chapter outlines in one pass, then edit and approve them in the Web UI. An "expand chapters" step then chains per chapter (detailed outline, start/end states, detailed content); after body generation the plan's states sync to the actual text. Extra instructions regenerate that chapter onward.
 3. **First pass (draft)**: Before writing each chapter, a *prompt-design layer* produces a chapter-specific instruction sheet (style/viewpoint consistency, elements to include or avoid), and the chapter is written from it. Each finished chapter is summarized for the next chapter's context (summary chaining).
 4. **Second pass (revision)**: Once all chapters exist, the container posts "please switch the model" to Synology Chat. When the model on the inference server changes, the container detects it via `/v1/models` and starts the revision automatically. **The wait has no timeout** — if the notification is missed overnight, drafts stay put and work resumes at the switch.
    - The second pass is a **proofreading** pass: it must not change the meaning, content, or plot. It only fixes particles and grammar, typos, unnatural Japanese, and stray Chinese/English (converted to Japanese) — except a foreign character's own lines.
@@ -29,7 +29,7 @@ Model names are not pinned: every request uses whatever model the server is curr
 
 ### GUI (AnythingLLM-style layout)
 
-A left sidebar always lists the workspaces and the chapters of the open workspace; the main area runs the pipeline. Chapters can also be deleted from the sidebar (✕). While a job runs, the work page updates asynchronously and shows elapsed time and token usage. A per-work minimum chapter length (5,000–50,000 characters) can be set; drafts are continued until they reach it, otherwise the job errors. The Context Window can be set to 64k / 128k / 256k / 512k. Body generation and the revision run as separate-thread calls and use 80% of the Context Window as their output cap at runtime.
+A left sidebar always lists the workspaces and the chapters of the open workspace; the main area runs the pipeline. Chapters can also be deleted from the sidebar (✕). While a job runs, the work page updates asynchronously and shows elapsed time and token usage. A per-work minimum chapter length (5,000–50,000 characters) can be set; drafts are continued until they reach it, otherwise the job errors. The Context Window can be set to 64k / 128k / 256k / 512k. Body generation and revision use 80% of the Context Window as their output cap.
 
 ### Loop detection
 
@@ -39,7 +39,7 @@ If the body or Think output starts repeating while generating, reception stops i
 
 Generation runs in the container's worker, so inference and loop detection continue even if you close the browser. While a chapter generates, its page streams the body and Think in progress (Think is collapsible). The sidebar shows context fill, GPU prefill/decode speeds (servers reporting timings), and the generating chapter with its counts. Pages update asynchronously without a full reload. The initial analysis, the state chain and the body are collapsible, and the draft and the revision are shown in separate frames.
 
-Each chapter also has its own **chapter page** (outline → generated text → **Think** (the model's reasoning) → state → revision notes). An outline can be regenerated per chapter. Regeneration from **revision notes** is two-step: a revised outline is drafted from the notes first (review/edit it), then the body is regenerated from it with a rebuilt instruction sheet. A **state chain** keeps the story state explicit: each chapter takes its start state as input and outputs its end state for the next.
+Each chapter also has its own **chapter page** (outline → generated text → **Think** (the model's reasoning) → state → revision notes). An outline can be regenerated per chapter. Regeneration from **revision notes** is two-step: draft a revised outline from the notes (review/edit it), then regenerate the body with a rebuilt instruction sheet. A **state chain** keeps the story state explicit: each chapter takes its start state as input and outputs its end state for the next.
 
 ### Web search and derivative-work mode
 
@@ -61,7 +61,7 @@ Editable in the Web UI, applied immediately (no restart):
 - **Max Tokens** per stage (chapter outlines / analysis & instruction sheet / body / summary / revision)
 - Temperature, revision-model hint, Synology Chat webhook URL
 
-The UI token is also optional on a LAN (no authentication while the `UI_TOKEN` environment variable is empty). State-changing requests have a CSRF Origin check; behind a proxy, allow extra origins via `UI_ALLOWED_ORIGINS` (comma-separated).
+The UI token is also optional on a LAN (no authentication while the `UI_TOKEN` environment variable is empty). State-changing requests have a CSRF Origin check; behind a proxy, allow extra origins via `UI_ALLOWED_ORIGINS` (comma-separated). With an empty `UI_TOKEN`, hostnames other than IPs, `localhost`, dot-less names and `.local` are rejected (DNS-rebinding guard); add MagicDNS or custom domains via `UI_ALLOWED_HOSTS`.
 
 ## Usage
 
