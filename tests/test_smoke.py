@@ -7,6 +7,7 @@ import time
 
 import db
 import main
+import pipeline
 from fastapi.testclient import TestClient
 
 
@@ -49,3 +50,32 @@ def test_smoke_flow():
         assert r.status_code == 200
         r = client.get(f"/chapters/{chs[0]['id']}")
         assert r.status_code == 200
+
+        # /health（#13）：正常時は 200、ワーカー停止・DB 異常は 503
+        r = client.get("/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["db"] is True and body["worker"] is True
+        assert body["schema_too_new"] is False
+
+        orig_alive = pipeline.worker_alive
+        pipeline.worker_alive = lambda: False
+        try:
+            r = client.get("/health")
+            assert r.status_code == 503
+            assert r.json()["ok"] is False and r.json()["worker"] is False
+        finally:
+            pipeline.worker_alive = orig_alive
+
+        orig_one = db.one
+
+        def _boom(*a, **k):
+            raise RuntimeError("db down")
+
+        db.one = _boom
+        try:
+            r = client.get("/health")
+            assert r.status_code == 503
+            assert r.json()["ok"] is False and r.json()["db"] is False
+        finally:
+            db.one = orig_one

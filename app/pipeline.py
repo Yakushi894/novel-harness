@@ -2434,6 +2434,14 @@ def _usage_sink_for(job_id):
 # セット中はワーカーが新規ジョブを拾わない（DB 復元の競合防止用、Issue #5）。
 WORKER_PAUSED = threading.Event()
 
+# ワーカーのスレッド実体（/health の生死確認用、Issue #13）。
+WORKER_THREAD = None
+
+
+def worker_alive():
+    """生成ワーカーのスレッドが生きているか。未起動（新版 DB 検知時など）は False。"""
+    return WORKER_THREAD is not None and WORKER_THREAD.is_alive()
+
 
 def worker_loop():
     while True:
@@ -2530,6 +2538,8 @@ def recover_stale_jobs():
 
 
 def start_worker():
+    global WORKER_THREAD
     recover_stale_jobs()
     t = threading.Thread(target=worker_loop, daemon=True)
     t.start()
+    WORKER_THREAD = t

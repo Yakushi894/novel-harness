@@ -28,7 +28,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.90"
+APP_VERSION = "1.91"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -697,8 +697,24 @@ async def auth_mw(request: Request, call_next):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "loaded_model": llm.loaded_model(), "mock": llm.MOCK,
-            "base_url_set": bool(llm.base_url())}
+    """生死確認（#13）：DB と生成ワーカーのどちらかが異常なら 503。
+
+    loaded_model は情報として返すだけで ok の判定には使わない（推論サーバー
+    不達でもアプリ自体は正常）。新版 DB 検知時はワーカーを意図的に起動
+    しないため 503 になり、理由は schema_too_new で切り分けられる。
+    """
+    try:
+        db_ok = db.one("SELECT 1") is not None
+    except Exception:
+        db_ok = False
+    worker_ok = pipeline.worker_alive()
+    ok = db_ok and worker_ok
+    body = {"ok": ok, "db": db_ok, "worker": worker_ok,
+            "schema_too_new": bool(getattr(db, "SCHEMA_TOO_NEW", False))}
+    if ok:
+        body.update({"loaded_model": llm.loaded_model(), "mock": llm.MOCK,
+                     "base_url_set": bool(llm.base_url())})
+    return JSONResponse(body, status_code=200 if ok else 503)
 
 
 @app.get("/login")

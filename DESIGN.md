@@ -1009,3 +1009,14 @@ Issue #9（章概要・展開計画パーサーの堅牢化）を実施した。
 - **部分成功**：展開計画で必須でない節が欠けた場合は失敗にせず、欠落した節名をお知らせに出して続行する。必須の節の欠落は再試行のうえ従来どおりエラー（生出力をログ保存）。
 - **設定**：`parser_retry`（既定 ON）を追加し、設定画面から再プロンプトだけを無効化できるようにした（第1段のパース改善は常時有効）。
 - テスト：`tests/test_pipeline_parse.py` に正規化・括弧見出し・「1.」形式の採用/不採用・計画の見出しゆれ等を追加し、`tests/test_parser_retry.py`（概要の回復・無効化・上限、計画の回復・部分成功）を新設。自動テストは合計77件。
+
+## 109. v1.91 更新（2026-12-02）
+
+Issue #13（コンテナ運用の底上げ）を実施した。合意どおり、検出するのは DB とワーカーの生死のみで、固まり検出は入れていない。HEALTHCHECK の効果は「異常が見える」までで、自動再起動はされない。
+
+- **/health の実態反映**：`db.one("SELECT 1")` と `pipeline.worker_alive()`（`WORKER_THREAD` の is_alive）を確認し、どちらかが異常なら 503 で `{"ok": false, "db": ..., "worker": ..., "schema_too_new": ...}` を返す。`loaded_model` は従来どおり情報として返すだけで判定には使わない（推論サーバー不達で ok は落とさない）。新版 DB 検知時（v1.89）はワーカーを意図的に起動しないため 503 になり、理由は `schema_too_new: true` で切り分けられる。復元中の一時停止（WORKER_PAUSED）はスレッドが生きているので 200 のまま。
+- **HEALTHCHECK**：Dockerfile に追加（python の urllib で /health を確認、interval 30s / timeout 5s / start-period 20s / retries 3）。
+- **.dockerignore**：`.git`・`.github`・`tests/`・`tools/`・`php/`・`ai_collab/`・`*.md` 等を除外。Dockerfile は `COPY app/ .` のみなのでイメージの中身は変わらず、効果はビルドコンテキストの縮小（主に .git の転送量）である。
+- **CI**：pytest の後に docker build → `MOCK_LLM=1` で起動 → /health が 200 になるまでリトライするスモークジョブを追加（失敗時は docker logs を出力。push はしない）。
+- **非 root 化は見送り**：Synology ボリュームの ACL・所有者は環境ごとに異なり、コンテナの実行ユーザーを変えると更新した途端に /data・/works へ書けなくなる事故が起きうるため、当面は現行の root 実行を維持する。
+- テスト：`tests/test_smoke.py` に /health の3ケース（正常 200／ワーカー停止 503／DB 異常 503）を追加。自動テストは合計77件（件数は不変、スモーク内の検証として追加）。

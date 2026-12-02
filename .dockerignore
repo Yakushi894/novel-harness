@@ -1,0 +1,9 @@
+.git
+.github
+tests/
+tools/
+php/
+ai_collab/
+*.md
+__pycache__/
+.pytest_cache/
