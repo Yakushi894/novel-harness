@@ -30,7 +30,7 @@ import pipeline
 UI_TOKEN = os.environ.get("UI_TOKEN", "")
 app = FastAPI(title="novel-harness")
 
-APP_VERSION = "1.93"
+APP_VERSION = "1.94"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "
@@ -2524,6 +2524,9 @@ def settings_form():
     <div class='row'><label class='switch'><input type='checkbox' name='loop_detect' value='1' {'checked' if db.get_setting('loop_detect', '1') != '0' else ''}><span class='sl'></span></label>ループ検出（ONなら、同じ文やフレーズが異常に繰り返される生成を自動で止めます。「○○さまならしょうがない」のような決め台詞の繰り返しで誤って止まる場合はOFFにしてください）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='loop_body_only' value='1' {'checked' if db.get_setting('loop_body_only', '0') == '1' else ''}><span class='sl'></span></label>ループ検出は本文のみに適用（ONなら、状態シート・概要・計画などの構造化出力では検出しません。対象は本文生成・続き書き・2次修正だけになります）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='parser_retry' value='1' {'checked' if db.get_setting('parser_retry', '1') != '0' else ''}><span class='sl'></span></label>概要・展開計画の形式崩れを自動で再試行（ONなら、章概要や展開計画の形式が崩れて読み取れなかったときに、形式を指定して最大2回まで自動で生成し直します。回復系の呼び出しは不足分の補完と合わせて1ジョブ3回までです）</div>
+    {_num_row('通信断リトライ：最大回数', 'llm_retry_max', llm.retry_max(), '推論サーバーとの一時的な通信断（接続失敗・途中切断・502/503/504）でジョブを即失敗にせず、自動で再試行する最大回数です。0で無効。タイムアウトとループ検出は再試行しません')}
+    {_num_row('通信断リトライ：待ち秒（1回目）', 'llm_retry_wait_1', llm.retry_wait(1), '1回目の再試行までの待ち時間（秒）。推論サーバーの再起動やモデル読み込みには数分かかるため長めが既定です。待機中も停止ボタンは効きます')}
+    {_num_row('通信断リトライ：待ち秒（2回目以降）', 'llm_retry_wait_2', llm.retry_wait(2), '2回目以降の再試行までの待ち時間（秒）')}
     {_num_row('Max Tokens：本文生成（1次出力）', 'max_tokens_chapter', pipeline.body_max_tokens(), '本文生成は別スレッド実行のため、実行時は Context Window の80%を自動使用します（表示値は実行値です）。思考トークンも内数です')}
     {_num_row('Max Tokens：要約', 'max_tokens_summary', pipeline.max_tokens('max_tokens_summary', 'MAX_TOKENS_SUMMARY', 4096), '章の終了後に、次章へ渡す要約と状態スナップショットを作る枠です。状態は詳細に記録するため、思考分も含めて余裕を持たせています')}
     {_num_row('Max Tokens：2次修正', 'max_tokens_revise', pipeline.revise_max_tokens(True), '2次修正も別スレッド実行のため、実行時はモデル切替時はこの値（2次用 Context Window の80%）、同モデル時は通常ウィンドウの80%（' + format(pipeline.revise_max_tokens(False), ',') + '）を自動使用します（表示値は実行値です）')}
@@ -2641,7 +2644,9 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   show_fanfic_button: str = Form(""),
                   design_no_truncate: str = Form(""),
                   loop_detect: str = Form(""), loop_body_only: str = Form(""),
-                  parser_retry: str = Form("")):
+                  parser_retry: str = Form(""),
+                  llm_retry_max: str = Form(""), llm_retry_wait_1: str = Form(""),
+                  llm_retry_wait_2: str = Form("")):
     db.set_setting("strata_base_url", strata_base_url.strip())
     if strata_api_key.strip():
         db.set_setting("strata_api_key", strata_api_key.strip())
@@ -2653,6 +2658,9 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("loop_detect", "1" if loop_detect == "1" else "0")
     db.set_setting("loop_body_only", "1" if loop_body_only == "1" else "0")
     db.set_setting("parser_retry", "1" if parser_retry == "1" else "0")
+    db.set_setting("llm_retry_max", llm_retry_max.strip())
+    db.set_setting("llm_retry_wait_1", llm_retry_wait_1.strip())
+    db.set_setting("llm_retry_wait_2", llm_retry_wait_2.strip())
     # Context Window が変わったら、各 Max Tokens を比率で自動再配置する。
     try:
         new_ctx = int(ctx_window) if ctx_window.strip() else None

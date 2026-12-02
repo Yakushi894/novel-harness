@@ -52,6 +52,11 @@ USAGE_SINK = None
 # JobCancelledError で中断する（従来は工程の合間でしか取消が効かなかった）。
 CANCEL_CHECK = None
 
+# ジョブ実行中、pipeline がここに「通信断で再試行する」通知用コールバックを
+# 設定する（#6）。呼び出し形式：RETRY_NOTICE(attempt, max_retries, wait_s,
+# chars_received, phase)。お知らせへの表示に使う。
+RETRY_NOTICE = None
+
 # 現在の処理フェーズの通知先（pipeline が設定する）。chat(phase=...) で渡された
 # 「第N章 本文を生成中」等のラベルと状態（prefill=読み込み中／gen=生成中／
 # wait=一括受信の応答待ち）を、対象ワークスペース ID とともに通知する。
@@ -193,6 +198,18 @@ class _StreamUnsupported(Exception):
     """ストリーミング受信が使えない（一括受信にフォールバックする）。"""
 
 
+class _StreamInterrupted(RuntimeError):
+    """ストリーミング受信が途中切断した（#6：リトライ対象）。
+
+    メッセージは従来の RuntimeError と同じ形。受信済み文字数を保持し、
+    再試行のお知らせで「切断までに受信していた文字数」を出すために使う。
+    """
+
+    def __init__(self, message, chars=0):
+        super().__init__(message)
+        self.chars = chars
+
+
 def _split_thinking(message):
     """message から (本文, thinking) を取り出す。
 
@@ -216,6 +233,59 @@ def reasoning_budget():
         return int(_setting("reasoning_budget_tokens") or 0)
     except ValueError:
         return 0
+
+
+def _retry_int(name, default):
+    try:
+        return max(0, int(_setting(name) or default))
+    except (TypeError, ValueError):
+        return default
+
+
+def retry_max():
+    """通信断リトライの最大回数（#6、設定 llm_retry_max、既定2）。"""
+    return _retry_int("llm_retry_max", 2)
+
+
+def retry_wait(attempt):
+    """attempt 回目の再試行までの待ち秒（#6）。
+
+    1回目は llm_retry_wait_1（既定60）、2回目以降は llm_retry_wait_2（既定300）。
+    XeStrata の再起動やモデル読み込みは数分かかるため、既定は長めにしてある。
+    """
+    if attempt <= 1:
+        return _retry_int("llm_retry_wait_1", 60)
+    return _retry_int("llm_retry_wait_2", 300)
+
+
+def _is_retryable(e):
+    """通信断リトライの対象か（#6）。対象は接続失敗・途中切断・502/503/504 のみ。
+
+    httpx.TimeoutException は HTTPError のサブクラスだが、長時間待った
+    タイムアウトまで再試行しないよう明示的に除外する。ループ検出と
+    ユーザーの停止も再試行しない。
+    """
+    if isinstance(e, (JobCancelledError, LoopDetectedError)):
+        return False
+    if isinstance(e, httpx.TimeoutException):
+        return False
+    if isinstance(e, _StreamInterrupted):
+        return True
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response is not None and e.response.status_code in (502, 503, 504)
+    return isinstance(e, httpx.TransportError)
+
+
+def _wait_before_retry(wait_s):
+    """再試行までの待機（#6）。小刻みに取消を確認し、停止されたら中断する。"""
+    end = time.time() + wait_s
+    while True:
+        if _cancel_requested():
+            raise JobCancelledError("ユーザーにより停止されました")
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(1.0, left))
 
 
 def _report_usage(j, max_tokens, req_chars=0):
@@ -393,7 +463,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
     chunks = 0
     started = time.time()
     try:
-        with httpx.Client(timeout=timeout_s) as client:
+        # 接続タイムアウトだけ短く切る（#6：接続失敗を早く検知して再試行するため）
+        with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
             with client.stream("POST", f"{base_url()}/v1/chat/completions",
                                headers=_headers(), json=body) as r:
                 if r.status_code != 200:
@@ -451,9 +522,29 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
     except (LoopDetectedError, _StreamUnsupported, JobCancelledError):
         raise
     except httpx.HTTPError as e:
+        if isinstance(e, httpx.TimeoutException):
+            # タイムアウトはリトライ対象外（#6）。従来どおりの形で投げる
+            if chunks == 0 and not content_parts and not think_parts:
+                raise _StreamUnsupported(str(e))
+            raise RuntimeError(f"ストリーミング受信が中断しました：{e}")
         if chunks == 0 and not content_parts and not think_parts:
             raise _StreamUnsupported(str(e))
-        raise RuntimeError(f"ストリーミング受信が中断しました：{e}")
+        # 失敗した試行の使用量も実消費として加算してから投げる（#6）。
+        # 途中チャンクの usage は成功経路の _report_usage まで到達しないため、
+        # ここで受信済み分を報告する
+        partial = {"model": model,
+                   "choices": [{"message": {"content": "".join(content_parts),
+                                            "reasoning_content": "".join(think_parts)}}],
+                   "_stream": {"chunks": chunks, "seconds": time.time() - started}}
+        if usage:
+            partial["usage"] = usage
+        if timings:
+            partial["timings"] = timings
+        _report_usage(partial, max_tokens,
+                      req_chars=sum(len(m.get("content") or "")
+                                    for m in payload.get("messages", [])))
+        raise _StreamInterrupted(f"ストリーミング受信が中断しました：{e}",
+                                 chars=content_len + think_len)
     if chunks == 0 and not content_parts and not think_parts:
         raise _StreamUnsupported("empty stream")
     j = {"model": model,
@@ -475,7 +566,7 @@ def _chat_once(payload, timeout_s):
 
     def run():
         try:
-            with httpx.Client(timeout=timeout_s) as client:
+            with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
                 box["client"] = client
                 r = client.post(f"{base_url()}/v1/chat/completions",
                                 headers=_headers(), json=payload)
@@ -560,11 +651,38 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
         payload["reasoning_budget_tokens"] = rb
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
-    try:
-        j = _chat_streaming(payload, model, max_tokens, timeout_s, progress=progress)
-    except _StreamUnsupported:
-        _phase_report("wait")
-        j = _chat_once(payload, timeout_s)
+    # 一時的な通信断（接続失敗・途中切断・502/503/504）は chat() 全体を
+    # 覆って再試行する（#6）。502 等は _chat_streaming の _StreamUnsupported
+    # 経由で一括受信に落ちた先で起きるため、streaming 側だけでは足りない
+    max_retries = retry_max()
+    attempt = 0
+    while True:
+        try:
+            try:
+                j = _chat_streaming(payload, model, max_tokens, timeout_s, progress=progress)
+            except _StreamUnsupported:
+                _phase_report("wait")
+                j = _chat_once(payload, timeout_s)
+            break
+        except (JobCancelledError, LoopDetectedError):
+            raise
+        except Exception as e:
+            if attempt >= max_retries or not _is_retryable(e):
+                raise
+            attempt += 1
+            wait_s = retry_wait(attempt)
+            if RETRY_NOTICE:
+                try:
+                    RETRY_NOTICE(attempt, max_retries, wait_s,
+                                 getattr(e, "chars", 0), phase)
+                except Exception:
+                    pass
+            # 再試行前に途中経過をリセットする（#6）：Think は空に戻し、
+            # ループ検出の累積は次の試行の _chat_streaming が新規に始める。
+            # 部分保存は次の試行の progress 保存で上書きされる
+            LAST_THINKING = ""
+            _phase_report("prefill")
+            _wait_before_retry(wait_s)
     _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
     content, think = _split_thinking(j["choices"][0]["message"])
     LAST_THINKING = think

@@ -1,0 +1,191 @@
+"""#6：推論サーバー通信断リトライ（llm.chat 全体を覆う再試行）のテスト。"""
+import httpx
+import llm
+import pytest
+
+
+def _ok_j(text="応答本文"):
+    return {"model": "m",
+            "choices": [{"message": {"content": text, "reasoning_content": ""}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+
+def _req():
+    return httpx.Request("POST", "http://stub/v1/chat/completions")
+
+
+@pytest.fixture(autouse=True)
+def _no_mock(monkeypatch):
+    monkeypatch.setattr(llm, "MOCK", False)
+    monkeypatch.setattr(llm, "base_url", lambda: "http://stub")
+    monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
+    monkeypatch.setattr(llm, "RETRY_NOTICE", None)
+    monkeypatch.setattr(llm, "CANCEL_CHECK", None)
+    monkeypatch.setattr(llm, "USAGE_SINK", None)
+
+
+def _unsupported(payload, model, max_tokens, timeout_s, progress=None):
+    raise llm._StreamUnsupported("no stream")
+
+
+def test_retry_on_connect_error(monkeypatch):
+    calls = {"once": 0}
+    notices = []
+
+    def once(payload, timeout_s):
+        calls["once"] += 1
+        if calls["once"] == 1:
+            raise httpx.ConnectError("refused", request=_req())
+        return _ok_j()
+
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once", once)
+    monkeypatch.setattr(llm, "RETRY_NOTICE",
+                        lambda a, t, w, c, p: notices.append((a, t, w, c, p)))
+    assert llm.chat("m", "sys", "user", phase="第1章 本文を生成中") == "応答本文"
+    assert calls["once"] == 2
+    assert len(notices) == 1 and notices[0][0] == 1 and notices[0][4] == "第1章 本文を生成中"
+
+
+def test_retry_on_503_and_no_retry_on_400(monkeypatch):
+    calls = {"once": 0}
+
+    def once503(payload, timeout_s):
+        calls["once"] += 1
+        if calls["once"] == 1:
+            raise httpx.HTTPStatusError("err", request=_req(),
+                                        response=httpx.Response(503, request=_req()))
+        return _ok_j()
+
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once", once503)
+    assert llm.chat("m", "sys", "user") == "応答本文"
+    assert calls["once"] == 2
+
+    def once400(payload, timeout_s):
+        calls["once"] += 1
+        raise httpx.HTTPStatusError("err", request=_req(),
+                                    response=httpx.Response(400, request=_req()))
+
+    calls["once"] = 0
+    monkeypatch.setattr(llm, "_chat_once", once400)
+    with pytest.raises(httpx.HTTPStatusError):
+        llm.chat("m", "sys", "user")
+    assert calls["once"] == 1
+
+
+def test_no_retry_on_timeout(monkeypatch):
+    calls = {"once": 0}
+
+    def once(payload, timeout_s):
+        calls["once"] += 1
+        raise httpx.ReadTimeout("slow", request=_req())
+
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once", once)
+    with pytest.raises(httpx.ReadTimeout):
+        llm.chat("m", "sys", "user")
+    assert calls["once"] == 1
+
+
+def test_no_retry_on_loop_detected(monkeypatch):
+    calls = {"stream": 0}
+
+    def stream(payload, model, max_tokens, timeout_s, progress=None):
+        calls["stream"] += 1
+        raise llm.LoopDetectedError("本文", {"unit": "x", "repeats": 6, "chars": 10}, "b", "")
+
+    monkeypatch.setattr(llm, "_chat_streaming", stream)
+    with pytest.raises(llm.LoopDetectedError):
+        llm.chat("m", "sys", "user")
+    assert calls["stream"] == 1
+
+
+def test_stream_interrupted_retried_with_chars(monkeypatch):
+    calls = {"stream": 0}
+    notices = []
+
+    def stream(payload, model, max_tokens, timeout_s, progress=None):
+        calls["stream"] += 1
+        if calls["stream"] == 1:
+            raise llm._StreamInterrupted("中断", chars=1234)
+        return _ok_j()
+
+    monkeypatch.setattr(llm, "_chat_streaming", stream)
+    monkeypatch.setattr(llm, "RETRY_NOTICE",
+                        lambda a, t, w, c, p: notices.append(c))
+    assert llm.chat("m", "sys", "user") == "応答本文"
+    assert calls["stream"] == 2
+    assert notices == [1234]
+
+
+def test_retry_exhaustion(monkeypatch):
+    calls = {"once": 0}
+
+    def once(payload, timeout_s):
+        calls["once"] += 1
+        raise httpx.ConnectError("refused", request=_req())
+
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once", once)
+    with pytest.raises(httpx.ConnectError):
+        llm.chat("m", "sys", "user")
+    assert calls["once"] == 3  # 初回 + 既定リトライ2回
+
+
+def test_cancel_during_retry_wait(monkeypatch):
+    state = {"n": 0}
+
+    def check():
+        state["n"] += 1
+        return state["n"] > 1
+
+    monkeypatch.setattr(llm, "CANCEL_CHECK", check)
+    monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
+    monkeypatch.setattr(llm, "_chat_once",
+                        lambda p, t: (_ for _ in ()).throw(
+                            httpx.ConnectError("refused", request=_req())))
+    monkeypatch.setattr(llm, "retry_wait", lambda attempt: 60)
+    with pytest.raises(llm.JobCancelledError):
+        llm.chat("m", "sys", "user")
+
+
+class _FakeResp:
+    status_code = 200
+    headers = {"content-type": "text/event-stream"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_lines(self):
+        yield ('data: {"choices": [{"delta": {"content": "あ"}}],'
+               ' "usage": {"prompt_tokens": 3, "completion_tokens": 2}}')
+        raise httpx.ReadError("boom", request=_req())
+
+
+class _FakeClient:
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def stream(self, *a, **k):
+        return _FakeResp()
+
+
+def test_interrupted_stream_reports_partial_usage(monkeypatch):
+    records = []
+    monkeypatch.setattr(llm, "USAGE_SINK", records.append)
+    monkeypatch.setattr(llm.httpx, "Client", _FakeClient)
+    payload = {"model": "m", "messages": [{"role": "user", "content": "依頼文"}]}
+    with pytest.raises(llm._StreamInterrupted) as ei:
+        llm._chat_streaming(payload, "m", 100, 10.0)
+    assert ei.value.chars == 1
+    assert records and records[0]["completion_tokens"] == 2

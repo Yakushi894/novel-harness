@@ -1967,6 +1967,13 @@ NOTICE_JOB_LABELS = {"analyze": "初期文書解析", "outline": "各章概要�
                      "final_check": "最終チェック", "range_generate": "範囲指定の生成"}
 
 
+def _retry_notice_text(attempt, total, wait_s, chars, phase):
+    """通信断リトライのお知らせ文（#6、llm.RETRY_NOTICE から呼ばれる）。"""
+    label = phase or "生成"
+    return (f"{label}：推論サーバーとの接続が切れたため再試行します"
+            f"（{attempt}/{total}、切断までに約{chars}文字受信、{wait_s}秒後に再試行）")
+
+
 def _queue_left(work_id):
     """その作品で実行待ち（queued）のジョブ数。"""
     rows = db.q("SELECT COUNT(*) AS n FROM jobs WHERE work_id=? AND status='queued'",
@@ -2457,6 +2464,10 @@ def worker_loop():
             work = db.one("SELECT * FROM works WHERE id=?", (job["work_id"],))
             llm.USAGE_SINK = _usage_sink_for(job["id"])
             llm.CANCEL_CHECK = (lambda jid: lambda: _cancelled({"id": jid}))(job["id"])
+            if work:
+                llm.RETRY_NOTICE = (lambda w: lambda attempt, total, wait_s, chars, phase:
+                                    add_notice(w, _retry_notice_text(
+                                        attempt, total, wait_s, chars, phase)))(work)
             llm._PHASE_WID = job["work_id"]
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
             if work:
@@ -2500,6 +2511,7 @@ def worker_loop():
             finally:
                 llm.USAGE_SINK = None
                 llm.CANCEL_CHECK = None
+                llm.RETRY_NOTICE = None
                 llm._PHASE_WID = None
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",
