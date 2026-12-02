@@ -2442,6 +2442,27 @@ def worker_alive():
     return WORKER_THREAD is not None and WORKER_THREAD.is_alive()
 
 
+def claim_job(job_id) -> bool:
+    """queued のジョブを running にする。取り出しから更新までの間に停止された
+    （queued でなくなった）ジョブは実行しない（#22）。"""
+    return db.run_count("UPDATE jobs SET status='running', updated_at=? "
+                        "WHERE id=? AND status='queued'", (db.now(), job_id)) > 0
+
+
+def finish_job(job_id, status, error=None) -> bool:
+    """running のジョブだけを終了状態（done / failed / cancelled）にする（#22）。
+
+    停止（cancelled）済みのジョブを done / failed で上書きしないよう、
+    状態条件つきの1文で更新する。更新できたら True。
+    """
+    if error is None:
+        return db.run_count("UPDATE jobs SET status=?, updated_at=? "
+                            "WHERE id=? AND status='running'", (status, db.now(), job_id)) > 0
+    return db.run_count("UPDATE jobs SET status=?, error=?, updated_at=? "
+                        "WHERE id=? AND status='running'",
+                        (status, error, db.now(), job_id)) > 0
+
+
 def worker_loop():
     while True:
         if WORKER_PAUSED.is_set():
@@ -2452,7 +2473,8 @@ def worker_loop():
             if not job:
                 time.sleep(2)
                 continue
-            db.run("UPDATE jobs SET status='running', updated_at=? WHERE id=?", (db.now(), job["id"]))
+            if not claim_job(job["id"]):
+                continue  # 取り出した直後に停止された（#22）
             work = db.one("SELECT * FROM works WHERE id=?", (job["work_id"],))
             llm.USAGE_SINK.set(_usage_sink_for(job["id"]))
             llm.CANCEL_CHECK.set((lambda jid: lambda: _cancelled({"id": jid}))(job["id"]))
@@ -2467,15 +2489,13 @@ def worker_loop():
                                  f"（キューの残り：{_queue_left(work['id'])}件）")
             try:
                 HANDLERS[job["kind"]](job, work)
-                if not _cancelled(job):
-                    db.run("UPDATE jobs SET status='done', updated_at=? WHERE id=?", (db.now(), job["id"]))
+                if finish_job(job["id"], "done"):
                     if work:
                         add_notice(work, f"「{label}」が終了しました"
                                          f"（キューの残り：{_queue_left(work['id'])}件）")
             except llm.JobCancelledError:
                 # ユーザーの停止：生成中の接続は llm 側で切断済み。failed にはしない。
-                db.run("UPDATE jobs SET status='cancelled', updated_at=? WHERE id=? AND status='running'",
-                       (db.now(), job["id"]))
+                finish_job(job["id"], "cancelled")
                 if work:
                     set_stage(work["id"], "cancelled")
                     add_notice(work, "工程が停止ボタンで中断されました。途中まで生成された章は再実行できます。")
@@ -2486,9 +2506,13 @@ def worker_loop():
                     ph = db.get_live(f"live:phase:{work['id']}", "")
                     if ph:
                         err = f"{err}【発生箇所：{ph}】"
-                db.run("UPDATE jobs SET status='failed', error=?, updated_at=? WHERE id=?",
-                       (err[:500], db.now(), job["id"]))
-                if work:
+                if not finish_job(job["id"], "failed", err[:500]):
+                    # 停止ボタンの直後に別の例外で落ちた：停止として扱い、
+                    # cancelled を failed で上書きしない（#22）
+                    if work:
+                        set_stage(work["id"], "cancelled")
+                        add_notice(work, "工程が停止ボタンで中断されました。途中まで生成された章は再実行できます。")
+                elif work:
                     add_notice(work, f"「{label}」がエラーで終了しました：{str(e)[:80]}"
                                      f"（キューの残り：{_queue_left(work['id'])}件）")
                     if isinstance(e, llm.LoopDetectedError) and not e.saved_log:

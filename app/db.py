@@ -192,6 +192,14 @@ def run(sql: str, args=()) -> int:
         return cur.lastrowid
 
 
+def run_count(sql: str, args=()) -> int:
+    """UPDATE / DELETE を実行し、変更した行数を返す（条件付き更新の成否判定用・#22）。"""
+    with _lock, contextlib.closing(connect()) as c:
+        cur = c.execute(sql, args)
+        c.commit()
+        return cur.rowcount
+
+
 def now() -> float:
     return time.time()
 
