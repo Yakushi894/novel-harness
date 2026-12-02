@@ -1,4 +1,5 @@
 """SQLite のスキーマと最低限のヘルパー。"""
+import contextlib
 import json
 import os
 import sqlite3
@@ -8,6 +9,11 @@ import time
 DB_PATH = os.environ.get("DB_PATH", "/data/harness.db")
 _lock = threading.Lock()
 
+# スキーマの版管理（#12）。DB 側の版は PRAGMA user_version に記録する。
+SCHEMA_VERSION = 1
+DB_VERSION = 0          # init_db が読んだ実際の版
+SCHEMA_TOO_NEW = False  # DB の版がアプリより新しい（移行もワーカーも止める）
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS works (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -16,7 +22,7 @@ CREATE TABLE IF NOT EXISTS works (
     request TEXT DEFAULT '',
     settings TEXT DEFAULT '',
     num_chapters INTEGER DEFAULT 3,
-    stage TEXT DEFAULT 'draft',          -- draft/outlining/outline_review/generating/wait_q4/revising/done/failed
+    stage TEXT DEFAULT 'draft',          -- draft/outlining/outline_review/analyzed/plans_ready/body_ready/wait_model/revising/done/failed/cancelled
     claude_ok INTEGER DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -34,7 +40,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     work_id INTEGER NOT NULL,
     chapter_id INTEGER,
-    kind TEXT NOT NULL,                  -- source/prompt/draft/summary/revised/final
+    kind TEXT NOT NULL,                  -- save_artifact の振り分けで決まる（source/prompt/draft/state/think/summary/revised/final/log/plan/rev_outline/backup/check 等）
     path TEXT NOT NULL,
     created_at REAL NOT NULL
 );
@@ -42,7 +48,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     work_id INTEGER NOT NULL,
     chapter_id INTEGER,
-    kind TEXT NOT NULL,                  -- outline/generate_chapters/revise_all
+    kind TEXT NOT NULL,                  -- pipeline.HANDLERS のキー
     status TEXT DEFAULT 'queued',        -- queued/running/done/failed/cancelled
     payload TEXT DEFAULT '{}',
     error TEXT DEFAULT '',
@@ -80,52 +86,83 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    # chapters.work_id の参照整合性を効かせる（#12。効くのは chapters のみで、
+    # artifacts/jobs/notices/reviews には REFERENCES が無い）
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")  # timeout=30 と同値の明示
     return conn
 
 
+def _migrate_v1(c):
+    """版1：従来 init_db が列の有無で足していた列追加と、#7 のインデックス。
+
+    冪等（列・インデックスは存在チェック付き）なので、user_version=0 の
+    既存 DB・新規 DB のどちらにもそのまま適用できる。
+    """
+    cols = [r[1] for r in c.execute("PRAGMA table_info(works)").fetchall()]
+    if "fanfic" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN fanfic INTEGER DEFAULT 0")
+    if "mode" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN mode TEXT DEFAULT 'switch'")
+    if "min_chars" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN min_chars INTEGER DEFAULT 0")
+    if "web_search" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN web_search INTEGER DEFAULT 1")
+    if "continuation" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN continuation INTEGER DEFAULT 0")
+    if "erotic_level" not in cols:
+        c.execute("ALTER TABLE works ADD COLUMN erotic_level INTEGER DEFAULT 1")
+    ccols = [r[1] for r in c.execute("PRAGMA table_info(chapters)").fetchall()]
+    if "erotic_level" not in ccols:
+        c.execute("ALTER TABLE chapters ADD COLUMN erotic_level INTEGER")
+    jcols = [r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()]
+    if "usage" not in jcols:
+        c.execute("ALTER TABLE jobs ADD COLUMN usage TEXT DEFAULT ''")
+    # 検索用インデックス（#7）
+    c.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup "
+              "ON artifacts(work_id, chapter_id, kind, id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_work_status "
+              "ON jobs(work_id, status)")
+
+
+MIGRATIONS = [(1, _migrate_v1)]
+
+
 def init_db():
+    global DB_VERSION, SCHEMA_TOO_NEW
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    with _lock, connect() as c:
+    with _lock, contextlib.closing(connect()) as c:
         c.executescript(SCHEMA)
-        cols = [r[1] for r in c.execute("PRAGMA table_info(works)").fetchall()]
-        if "fanfic" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN fanfic INTEGER DEFAULT 0")
+        ver = c.execute("PRAGMA user_version").fetchone()[0]
+        DB_VERSION = ver
+        SCHEMA_TOO_NEW = ver > SCHEMA_VERSION
+        if SCHEMA_TOO_NEW:
+            # 新しい版の DB を古いコードで触らない。移行はスキップし、
+            # 版番号も書き換えない（ワーカーの停止は main._startup 側）
+            print(f"[novel-harness] 警告: DB のスキーマ版（{ver}）がアプリの"
+                  f"対応版（{SCHEMA_VERSION}）より新しいため、移行をスキップします",
+                  flush=True)
+            return
+        for target, fn in MIGRATIONS:
+            if ver >= target:
+                continue
+            # 移行と版番号の更新は1トランザクションで包む（Python 3.12 の
+            # sqlite3 は DDL の前に暗黙のトランザクションを開かないため、
+            # 明示しないと「列だけ追加されて版が古いまま」になり得る）
             c.commit()
-        if "mode" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN mode TEXT DEFAULT 'switch'")
+            c.execute("BEGIN")
+            fn(c)
+            c.execute(f"PRAGMA user_version={int(target)}")
             c.commit()
-        if "min_chars" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN min_chars INTEGER DEFAULT 0")
-            c.commit()
-        if "web_search" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN web_search INTEGER DEFAULT 1")
-            c.commit()
-        if "continuation" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN continuation INTEGER DEFAULT 0")
-            c.commit()
-        if "erotic_level" not in cols:
-            c.execute("ALTER TABLE works ADD COLUMN erotic_level INTEGER DEFAULT 1")
-            c.commit()
-        ccols = [r[1] for r in c.execute("PRAGMA table_info(chapters)").fetchall()]
-        if "erotic_level" not in ccols:
-            c.execute("ALTER TABLE chapters ADD COLUMN erotic_level INTEGER")
-            c.commit()
-        jcols = [r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()]
-        if "usage" not in jcols:
-            c.execute("ALTER TABLE jobs ADD COLUMN usage TEXT DEFAULT ''")
-            c.commit()
-        # 検索用インデックス（#7。冪等。#12 のスキーマ版管理へ移す際は
-        # そのまま版1の内容として吸収される想定）
-        c.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup "
-                  "ON artifacts(work_id, chapter_id, kind, id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_work_status "
-                  "ON jobs(work_id, status)")
-        c.commit()
+            ver = target
+        DB_VERSION = ver
 
 
 def q(sql: str, args=()):
-    with _lock, connect() as c:
+    # sqlite3 の with は commit/rollback だけで close しないため、
+    # contextlib.closing で接続を確実に閉じる（#12）
+    with _lock, contextlib.closing(connect()) as c:
         return [dict(r) for r in c.execute(sql, args).fetchall()]
 
 
@@ -135,7 +172,7 @@ def one(sql: str, args=()):
 
 
 def run(sql: str, args=()) -> int:
-    with _lock, connect() as c:
+    with _lock, contextlib.closing(connect()) as c:
         cur = c.execute(sql, args)
         c.commit()
         return cur.lastrowid

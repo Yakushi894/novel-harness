@@ -93,3 +93,27 @@ def test_restore_blocked_while_job_queued():
         assert r.status_code == 400
     finally:
         db.run("DELETE FROM jobs WHERE id=?", (jid,))
+
+
+def test_restore_rejects_newer_db(tmp_path):
+    import sqlite3
+    c = _client()
+    r = c.get("/backup")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        members = {i.filename: z.read(i.filename) for i in z.infolist()
+                   if not i.is_dir()}
+    dbfile = tmp_path / "harness.db"
+    dbfile.write_bytes(members["harness.db"])
+    conn = sqlite3.connect(dbfile)
+    conn.execute("PRAGMA user_version=99")
+    conn.commit()
+    conn.close()
+    members["harness.db"] = dbfile.read_bytes()
+
+    w = make_work(title="拒否で守られる作品")
+    r = _restore(c, _zip_bytes(members))
+    assert r.status_code == 400
+    assert "新しい版" in r.text
+    # 現在の DB は置き換わっていない
+    assert db.one("SELECT id FROM works WHERE id=?", (w["id"],)) is not None

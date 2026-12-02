@@ -55,10 +55,85 @@ def test_init_db_migrates_old_schema(tmp_path, monkeypatch):
     jcols = [r[1] for r in conn.execute("PRAGMA table_info(jobs)")]
     row = conn.execute("SELECT title, fanfic, mode, erotic_level FROM works WHERE id=1").fetchone()
     ch = conn.execute("SELECT title, erotic_level FROM chapters WHERE id=1").fetchone()
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    idx = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='index'")}
     conn.close()
+    assert ver == db.SCHEMA_VERSION == 1  # 旧 DB も版1へ上がる（#12）
+    assert {"idx_artifacts_lookup", "idx_jobs_status", "idx_jobs_work_status"} <= idx
     for col in ("fanfic", "mode", "min_chars", "web_search", "continuation", "erotic_level"):
         assert col in wcols, col
     assert "erotic_level" in ccols
     assert "usage" in jcols
     assert row == ("旧作品", 0, "switch", 1)  # 既存行は既定値で補完され壊れない
     assert ch == ("第一章", None)
+
+
+# --- #12：スキーマ版管理・接続クローズ・外部キー -------------------------------
+
+def test_fresh_db_gets_schema_version(tmp_path, monkeypatch):
+    fresh = tmp_path / "fresh.db"
+    monkeypatch.setattr(db, "DB_PATH", str(fresh))
+    db.init_db()
+    conn = sqlite3.connect(fresh)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    conn.close()
+    assert db.DB_VERSION == 1
+    assert db.SCHEMA_TOO_NEW is False
+
+
+def test_newer_db_is_left_untouched(tmp_path, monkeypatch):
+    newer = tmp_path / "newer.db"
+    conn = sqlite3.connect(newer)
+    conn.executescript(db.SCHEMA)
+    conn.execute("PRAGMA user_version=99")
+    conn.execute(
+        "INSERT INTO works(title, slug, created_at, updated_at)"
+        " VALUES('新版の作品', 'new-1', 1.0, 1.0)")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(db, "DB_PATH", str(newer))
+    db.init_db()  # 例外なく終わり、移行も版番号の書き換えもしない
+    assert db.SCHEMA_TOO_NEW is True
+    assert db.DB_VERSION == 99
+    conn = sqlite3.connect(newer)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 99
+    assert conn.execute("SELECT title FROM works WHERE id=1").fetchone()[0] == "新版の作品"
+    conn.close()
+    # 後続テストへ状態を持ち越さない（実 DB で init_db し直して旗を戻す）
+    monkeypatch.undo()
+    db.init_db()
+    assert db.SCHEMA_TOO_NEW is False
+
+
+def test_connections_are_closed(monkeypatch):
+    made = []
+    real_connect = sqlite3.connect
+
+    class TrackedConn(sqlite3.Connection):
+        closed = False
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    def factory(*a, **kw):
+        kw["factory"] = TrackedConn
+        conn = real_connect(*a, **kw)
+        made.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", factory)
+    db.q("SELECT 1")
+    db.set_setting("close_test_key", "1")
+    db.run("DELETE FROM settings WHERE key='close_test_key'")
+    db.init_db()
+    assert len(made) >= 3
+    assert all(c.closed for c in made)
+
+
+def test_foreign_keys_enforced():
+    import pytest
+    with pytest.raises(sqlite3.IntegrityError):
+        db.run("INSERT INTO chapters(work_id, number) VALUES(999999, 1)")

@@ -627,6 +627,14 @@ UX_SCRIPT = """
 
 def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = False,
          live_url: str = None) -> HTMLResponse:
+    if db.SCHEMA_TOO_NEW:
+        # DB がアプリより新しい版：画面にも常時警告を出す（#12。ログだけでは
+        # NAS 運用で気づけないため）。ワーカーは _startup で起動しない
+        body = (f"<div class='card' style='border-color:#c0392b;color:#c0392b'>"
+                f"<b>DB がこのアプリより新しい版です</b>"
+                f"（DB 版 {db.DB_VERSION}／アプリ版 {db.SCHEMA_VERSION}）。"
+                "閲覧のみ可能で、生成ワーカーは停止しています。"
+                "アプリ（コンテナイメージ）を新しい版に更新してください。</div>") + body
     if live_url:
         auto = POLL_SCRIPT.replace("__URL__", json.dumps(live_url))
     elif refresh:
@@ -2638,6 +2646,18 @@ def _valid_sqlite(path) -> bool:
         return False
 
 
+def _sqlite_user_version(path):
+    """復元前の DB のスキーマ版（PRAGMA user_version）。読めなければ None（#12）。"""
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        try:
+            return conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
 def _evacuate_current_db():
     """復元で置き換える直前の DB を harness.db.before-restore-<日時> に残す。"""
     if not os.path.exists(db.DB_PATH):
@@ -2698,6 +2718,14 @@ async def restore_upload(file: UploadFile = File(...)):
                             "バックアップ内の harness.db が壊れているため復元を中止しました"
                             "（現在の DB は置き換えていません）。",
                             status_code=400)
+                    bver = _sqlite_user_version(tmp)
+                    if bver is not None and bver > db.SCHEMA_VERSION:
+                        os.remove(tmp)
+                        return PlainTextResponse(
+                            f"このバックアップは新しい版の DB（版 {bver}）のため"
+                            f"復元できません（アプリの対応版は {db.SCHEMA_VERSION}）。"
+                            "先にアプリを更新してください。",
+                            status_code=400)
                     _evacuate_current_db()
                     os.replace(tmp, db.DB_PATH)
                     for suf in ("-wal", "-shm"):
@@ -2739,6 +2767,11 @@ async def restore_upload(file: UploadFile = File(...)):
 @app.on_event("startup")
 def _startup():
     db.init_db()
+    if db.SCHEMA_TOO_NEW:
+        # 新しい版の DB に古いコードで書き込まない（閲覧のみで起動する・#12）
+        print("[novel-harness] DB が新しい版のため、移行処理とワーカーを"
+              "起動しません（閲覧のみ）", flush=True)
+        return
     pipeline.migrate_artifact_rows()  # 同一 path の旧行整理（#7・冪等）
     pipeline.fix_private_file_modes()  # v1.87 で 0600 になったファイルの救済（#19・一回限り）
     pipeline.ensure_alloc_v3()
