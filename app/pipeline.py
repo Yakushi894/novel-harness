@@ -152,12 +152,14 @@ def tail_chars():
 
 # 作品フォルダ名（slug）の許容文字。作成時は英数字とハイフンだけで作る
 # （routers/works.py の create_work）。復元した DB の slug もこの規則で見る（#26）
-_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,199}$")
+# fullmatch で使う（`$` は末尾の改行の手前にもマッチするため、`^…$` と
+# match の組み合わせだと "abc\n" を通してしまう）
+_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,199}")
 
 
 def valid_slug(slug) -> bool:
     """作品フォルダ名として安全か（`..` や `/` を含まない・#26）。"""
-    return isinstance(slug, str) and bool(_SLUG_RE.match(slug))
+    return isinstance(slug, str) and _SLUG_RE.fullmatch(slug) is not None
 
 
 def within_works(path) -> bool:
@@ -165,6 +167,8 @@ def within_works(path) -> bool:
 
     復元した DB の artifacts.path を無条件に信用しないための関所。
     読み取り（read_text）と削除（remove_work_file・作品削除）の直前で使う。
+    realpath で判定するため、作品フォルダを NAS 上で WORKS_DIR の外へ
+    シンボリックリンクしている構成では、リンク先のファイルは読めない。
     """
     if not path or not isinstance(path, str):
         return False
