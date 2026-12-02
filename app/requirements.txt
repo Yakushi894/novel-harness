@@ -1,4 +1,6 @@
-fastapi==0.115.6
+fastapi==0.141.1
+# 既知の脆弱性（Range の O(n²) DoS ほか）が直った版。再現性のため、CI と pip-audit で確認した組に固定（#24）
+starlette==1.10.0
 uvicorn[standard]==0.34.0
 httpx==0.28.1
-python-multipart==0.0.20
+python-multipart==0.0.32
