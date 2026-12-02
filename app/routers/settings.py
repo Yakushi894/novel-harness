@@ -5,12 +5,14 @@ from datetime import datetime
 import sqlite3
 import tempfile
 import zipfile
+import httpx
 from fastapi import APIRouter, Form, File, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 import db
 import llm
 import pipeline
+import providers
 from ui.helpers import (_num_row)
 from ui.layout import (esc, page)
 from meta import APP_VERSION, DOCKERHUB_URL
@@ -32,14 +34,116 @@ DOCKERHUB_SVG = (
     "<path d='M50 23c2.5-.6 4.4-2.2 5.4-4.6-2 .3-3.9-.3-5.2-1.6.3 2.2.3 4.2 0 6.2z'/>"
     "</g></svg>")
 
+EXTERNAL_IDS = ("zai", "sakura")
+CUSTOM_MODEL = "__custom__"
+SETTINGS_ERRORS = {
+    "consent": "外部の接続先を選ぶには「外部送信への同意」にチェックが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
+    "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
+}
+
+
+def _price_note(pid, m):
+    if providers.is_free(pid, m["id"]):
+        return ""
+    if pid == "sakura":
+        return "（従量課金プランでは課金対象）"
+    pin, pout = m.get("price") or (None, None)
+    if pin is None:
+        return "（課金の可能性あり）"
+    return (f"（課金：100万トークンあたり 入力 ${pin:.2f}／出力 ${pout:.2f}、"
+            f"料金確認日 {providers.PRICING_CHECKED_ON}）")
+
+
+def _model_select(pid, name, cur, allow_same=False):
+    """モデルのリスト（無料には「（無料）」、課金には料金を併記）＋手入力欄。"""
+    ids = [m["id"] for m in providers.MODELS.get(pid, [])]
+    opts = ""
+    if allow_same:
+        opts += f"<option value='' {'selected' if not cur else ''}>通常のモデルと同じ</option>"
+    for m in providers.MODELS.get(pid, []):
+        sel = "selected" if m["id"] == cur else ""
+        opts += (f"<option value='{esc(m['id'])}' {sel}>"
+                 f"{esc(providers.model_label(pid, m['id']))}{esc(_price_note(pid, m))}</option>")
+    custom = cur and cur not in ids
+    opts += (f"<option value='{CUSTOM_MODEL}' {'selected' if custom else ''}>"
+             "その他（手入力・課金の可能性あり）</option>")
+    return (f"<select name='{name}'>{opts}</select> "
+            f"<input type='text' name='{name}_custom' maxlength='100' style='max-width:16em' "
+            f"placeholder='手入力のモデル名' value=\"{esc(cur if custom else '')}\">")
+
+
+def _provider_card():
+    """接続先の選択（ローカル／Z.ai／さくら）と外部の設定（#41 PR ②）。"""
+    chosen = db.get_setting("llm_provider", "local") or "local"
+    active = providers.active_provider_id()
+    radios = ""
+    for pid, spec in providers.PROVIDERS.items():
+        if not spec.get("selectable"):
+            continue
+        radios += (f"<label style='margin-right:1.2em'><input type='radio' name='llm_provider' "
+                   f"value='{pid}' {'checked' if pid == chosen else ''}> {esc(spec['label'])}</label>")
+    blocks = ""
+    for pid in EXTERNAL_IDS:
+        spec = providers.PROVIDERS[pid]
+        has_key = bool(providers.api_key(pid))
+        extra = ""
+        if pid == "zai":
+            on = db.get_setting(providers.pkey(pid, "thinking"), "1") != "0"
+            extra = (f"<div class='row'><label class='switch'><input type='checkbox' name='zai_thinking' "
+                     f"value='1' {'checked' if on else ''}><span class='sl'></span></label>"
+                     "思考を使う（OFF にすると、思考を止められるモデル（GLM-4.5-Flash）だけ思考なしで送ります。"
+                     "GLM-4.7-Flash などは思考を止められません）</div>")
+        else:
+            plan = providers.sakura_plan()
+            extra = ("<div class='row'>契約プラン <select name='sakura_plan'>"
+                     f"<option value='free' {'selected' if plan == 'free' else ''}>無償プラン（月3,000リクエストまで）</option>"
+                     f"<option value='paid' {'selected' if plan == 'paid' else ''}>従量課金プラン</option>"
+                     "</select>（「（無料）」の表示はプランで決まります。分からなければ従量課金のままにしてください）</div>")
+        blocks += f"""
+        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>{esc(spec['label'])}</legend>
+        <div class='row'>接続先URL（空欄なら既定：{esc(spec['base_url'])}）<input type='text' name='{pid}_base_url' value="{esc(db.get_setting(providers.pkey(pid, 'base_url'), ''))}" placeholder="{esc(spec['base_url'])}"></div>
+        <div class='row'>APIキー（{'設定済み' if has_key else '未設定'}／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='{pid}_api_key' value='' autocomplete='new-password'></div>
+        <div class='row'>モデル {_model_select(pid, pid + '_model', db.get_setting(providers.pkey(pid, 'model'), '') or providers.default_model(pid))}</div>
+        <div class='row'>2次修正用モデル {_model_select(pid, pid + '_revise_model', db.get_setting(providers.pkey(pid, 'revise_model'), ''), allow_same=True)}</div>
+        {extra}
+        </fieldset>"""
+    consent_on = providers.is_external(chosen) and providers.has_consent(chosen)
+    now = (f"<b style='color:#e86a6a'>{esc(providers.banner_text())}</b>"
+           if providers.is_external(active) else "ローカル LLM（XeStrata）")
+    return f"""
+    <div class='card'><h2>接続先の選択</h2>
+    <p>現在の接続先：{now}</p>
+    <div class='row'>{radios}</div>
+    <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
+    {blocks}
+    <div class='row'><label><input type='checkbox' name='ext_consent' value='1' {'checked' if consent_on else ''}>
+    <b>外部送信に同意します</b>（外部の接続先を選んで保存するときは必須。外部の間は全ページ上部に「外部送信中」の帯が出ます）</label></div>
+    </div>"""
+
+
+def _test_card():
+    forms = ""
+    for pid in EXTERNAL_IDS:
+        how = ("無料モデルに固定の短い文を1回だけ送ります（max_tokens 16）" if pid == "zai"
+               else "モデル一覧（/models）を取得します（無償枠は消費しません）")
+        forms += (f"<form method='post' action='/settings/test/{pid}' style='display:inline-block;margin-right:1em'>"
+                  f"<button>{esc(providers.PROVIDERS[pid]['label'])} の接続テスト</button></form>"
+                  f"<span class='muted'>{esc(how)}</span><br>")
+    return ("<div class='card'><h2>外部の接続テスト</h2>"
+            "<p>保存済みの URL・API キーで接続を確かめます（先に保存してください）。</p>"
+            f"{forms}</div>")
+
 
 @router.get("/settings")
-def settings_form():
+def settings_form(err: str = ""):
     cur_url = db.get_setting("strata_base_url", "") or llm.ENV_BASE_URL
     has_key = bool(db.get_setting("strata_api_key", "") or llm.ENV_API_KEY)
     loaded = llm.loaded_model()
     if llm.MOCK:
         conn = "モックモード"
+    elif providers.external_active():
+        conn = "外部の接続先を使用中のため、ローカルは使っていません"
     elif loaded is None:
         conn = "接続が切れています（URL未設定、またはサーバーに届いていません）"
     elif loaded == "":
@@ -56,10 +160,17 @@ def settings_form():
 
     ctx_opts = _ctx_opts(pipeline.ctx_window())
     ctx_rev_opts = _ctx_opts(pipeline.ctx_window_revise())
-    body = f"""
+    err_html = ""
+    if err in SETTINGS_ERRORS:
+        # 保存できなかった項目があるので、送信時に控えた「保存しました」トーストは出さない
+        err_html = ("<script>try{sessionStorage.removeItem('nh:toast')}catch(e){}</script>"
+                    "<div class='card' style='border-color:#c0392b;color:#e86a6a;font-weight:bold'>"
+                    f"{esc(SETTINGS_ERRORS[err])}</div>")
+    body = err_html + f"""
     <script>window.HAlloc=window.HAlloc||function(){{}};window.HCheck=window.HCheck||function(){{}};window.HRev=window.HRev||function(){{}};</script>
     <form method='post' action='/settings' data-toast='設定を保存しました'>
-    <div class='card'><h2>接続先（推論サーバー）</h2>
+    {_provider_card()}
+    <div class='card'><h2>接続先（ローカルの推論サーバー）</h2>
     <p>状態：{conn}</p>
     <div class='row'>接続先URL（XeStrata の OpenAI 互換API）<input type='text' name='strata_base_url' value="{esc(cur_url)}" placeholder='http://192.168.1.10:8080'></div>
     <div class='row'>APIキー（{'設定済み' if has_key else '未設定'}／空欄なら変更しません。LAN 内でキー不要な場合は空のままでOK）<input type='password' name='strata_api_key' value=''></div>
@@ -166,10 +277,11 @@ def settings_form():
       check();
     }})();
     </script>
+    {_test_card()}
     <div class='card'><h2>データのバックアップ／復元</h2>
     <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
     ボリュームを引き継げばデータはそのまま残ります。別の環境へ移す場合や、ボリュームごと作り直す場合に備えて、
-    データ一式を zip でバックアップ／復元できます。</p>
+    データ一式を zip でバックアップ／復元できます。API キーはバックアップに含めません（復元時は今のキーを引き継ぎます）。</p>
     <div class='row'><a href='/backup'><button>バックアップをダウンロード（zip）</button></a></div>
     <form method='post' action='/restore' enctype='multipart/form-data'>
     <div class='row'>バックアップ zip<input type='file' name='file' accept='.zip' required></div>
@@ -199,7 +311,22 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   loop_detect: str = Form(""), loop_body_only: str = Form(""),
                   parser_retry: str = Form(""),
                   llm_retry_max: str = Form(""), llm_retry_wait_1: str = Form(""),
-                  llm_retry_wait_2: str = Form("")):
+                  llm_retry_wait_2: str = Form(""),
+                  llm_provider: str = Form(""), ext_consent: str = Form(""),
+                  zai_base_url: str = Form(""), zai_api_key: str = Form(""),
+                  zai_model: str = Form(""), zai_model_custom: str = Form(""),
+                  zai_revise_model: str = Form(""), zai_revise_model_custom: str = Form(""),
+                  zai_thinking: str = Form(""),
+                  sakura_base_url: str = Form(""), sakura_api_key: str = Form(""),
+                  sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
+                  sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
+                  sakura_plan: str = Form("")):
+    err = _save_providers(llm_provider, ext_consent, {
+        "zai": (zai_base_url, zai_api_key, zai_model, zai_model_custom,
+                zai_revise_model, zai_revise_model_custom),
+        "sakura": (sakura_base_url, sakura_api_key, sakura_model, sakura_model_custom,
+                   sakura_revise_model, sakura_revise_model_custom),
+    }, zai_thinking, sakura_plan)
     db.set_setting("strata_base_url", strata_base_url.strip())
     if strata_api_key.strip():
         db.set_setting("strata_api_key", strata_api_key.strip())
@@ -239,7 +366,88 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                 db.set_setting(key, val)
             except ValueError:
                 pass
-    return RedirectResponse("/settings", status_code=303)
+    return RedirectResponse("/settings" + (f"?err={err}" if err else ""), status_code=303)
+
+
+def _pick_model(sel, custom):
+    """モデル欄の値：リストの選択、または「その他」なら手入力（制御文字は除く）。"""
+    if sel == CUSTOM_MODEL:
+        return "".join(ch for ch in (custom or "").strip() if ch.isprintable())[:100]
+    return (sel or "").strip()[:100]
+
+
+def _save_providers(choice, consent, fields, zai_thinking, sakura_plan):
+    """接続先の設定を保存する。戻り値は画面に出すエラーの種類（なければ ""）。
+
+    フォームに接続先の欄が無い送信（旧い画面・テスト）では何も変えない。
+    外部を選んだときは同意チェックが必須で、無ければローカルのままにする。
+    """
+    if not choice:
+        return ""
+    err = ""
+    for pid, (url, key, model, model_c, rev, rev_c) in fields.items():
+        url = url.strip()
+        if not url or url.startswith("https://"):
+            db.set_setting(providers.pkey(pid, "base_url"), url.rstrip("/"))
+        else:
+            err = "url"
+        if key.strip():
+            db.set_setting(providers.pkey(pid, "api_key"), key.strip())
+        m = _pick_model(model, model_c)
+        if m:
+            db.set_setting(providers.pkey(pid, "model"), m)
+        db.set_setting(providers.pkey(pid, "revise_model"), _pick_model(rev, rev_c))
+    db.set_setting(providers.pkey("zai", "thinking"), "1" if zai_thinking == "1" else "0")
+    db.set_setting(providers.pkey("sakura", "plan"), "free" if sakura_plan == "free" else "paid")
+    if choice not in providers.PROVIDERS or not providers.PROVIDERS[choice].get("selectable"):
+        choice = "local"
+    if providers.is_external(choice):
+        if consent == "1":
+            db.set_setting(providers.pkey(choice, "consent"), "1")
+        else:
+            db.set_setting(providers.pkey(choice, "consent"), "0")
+            choice = "local"
+            err = "consent"
+    db.set_setting("llm_provider", choice)
+    return err
+
+
+def _connection_test(pid):
+    """外部の接続テスト。戻り値 (成功か, 表示文)。API キーは表示しない。"""
+    spec = providers.PROVIDERS[pid]
+    if not providers.api_key(pid):
+        return False, "API キーが未設定です（入力して保存してから試してください）。"
+    base = providers.base_url(pid)
+    headers = llm._external_headers(pid)
+    try:
+        if pid == "sakura":
+            r = httpx.get(providers.join_url(base, spec["models_path"]), headers=headers, timeout=15)
+            what = "モデル一覧を取得できました"
+        else:
+            m = providers.model(pid)
+            if not providers.is_free(pid, m):
+                m = providers.default_model(pid)  # テストは必ず無料モデルで行う
+            r = httpx.post(providers.join_url(base, spec["chat_path"]), headers=headers, timeout=30,
+                           json={"model": m, "max_tokens": 16,
+                                 "messages": [{"role": "user", "content": "こんにちは"}]})
+            what = f"{m} で応答を受け取りました"
+    except httpx.HTTPError as e:
+        return False, f"接続できませんでした（{type(e).__name__}）。URL とネットワークを確認してください。"
+    if r.status_code == 200:
+        return True, f"接続OK（HTTP 200）：{what}"
+    return False, str(llm._external_error(r.status_code, r.content, where=spec["label"]))
+
+
+@router.post("/settings/test/{pid}")
+def settings_test(pid: str):
+    if pid not in EXTERNAL_IDS:
+        return PlainTextResponse("不明な接続先です。", status_code=404)
+    ok, msg = _connection_test(pid)
+    color = "#35a45b" if ok else "#e86a6a"
+    body = (f"<div class='card'><h2>{esc(providers.PROVIDERS[pid]['label'])} の接続テスト</h2>"
+            f"<p style='color:{color};font-weight:bold'>{esc(msg)}</p>"
+            "<p><a href='/settings'>設定に戻る</a></p></div>")
+    return page("接続テスト", body)
 
 
 def _snapshot_db(dest):
@@ -260,6 +468,35 @@ def _snapshot_db(dest):
         src.close()
 
 
+def _strip_api_keys(path):
+    """バックアップ用スナップショットから API キーを消す（#41 仕様31）。
+
+    本番の DB には触らない。DELETE だけでは空きページに値が残るため、
+    VACUUM で作り直して生バイト列からも消す（ジャーナルも残さない）。
+    """
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("DELETE FROM settings WHERE key LIKE '%api_key'")
+        conn.commit()
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
+def _current_api_keys():
+    """置き換え前の DB にある API キー（復元後に引き継ぐため・#41 仕様32）。"""
+    try:
+        conn = sqlite3.connect(db.DB_PATH, timeout=30)
+        try:
+            return conn.execute("SELECT key, value FROM settings "
+                                "WHERE key LIKE '%api_key' AND value != ''").fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return []
+
+
 @router.get("/backup")
 def backup_download():
     """データ一式（DB＋生成ファイル）を zip でダウンロードする。
@@ -276,6 +513,7 @@ def backup_download():
                 sfd, snap = tempfile.mkstemp(suffix=".db", dir="/tmp")
                 os.close(sfd)
                 _snapshot_db(snap)
+                _strip_api_keys(snap)
                 z.write(snap, "harness.db")
             base = pipeline.WORKS_DIR
             for root, _dirs, files in os.walk(base):
@@ -362,6 +600,7 @@ async def restore_upload(file: UploadFile = File(...)):
             if not zipfile.is_zipfile(upath):
                 return PlainTextResponse("zip ファイルではありません。", status_code=400)
             restored_db = False
+            carry_keys = []
             restored_files = 0
             failed_files = []  # 書き戻せなかった works/ 配下のファイル（#37）
             with zipfile.ZipFile(upath) as z:
@@ -391,6 +630,7 @@ async def restore_upload(file: UploadFile = File(...)):
                             f"復元できません（アプリの対応版は {db.SCHEMA_VERSION}）。"
                             "先にアプリを更新してください。",
                             status_code=400)
+                    carry_keys = _current_api_keys()
                     _evacuate_current_db()
                     os.replace(tmp, db.DB_PATH)
                     for suf in ("-wal", "-shm"):
@@ -442,6 +682,11 @@ async def restore_upload(file: UploadFile = File(...)):
         bad_art = bad_slug = 0
         if restored_db:
             db.init_db()
+            # API キーはバックアップに含めないため、今のキーを引き継ぐ（#41 仕様32）。
+            # 復元した DB にキーがあれば（旧い版のバックアップ等）そちらを優先する
+            for k, v in carry_keys:
+                if not db.get_setting(k, ""):
+                    db.set_setting(k, v)
             pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
             # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
             # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される

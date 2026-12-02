@@ -77,7 +77,32 @@ h1{margin-top:.2em}
 </style></head><body><div class='layout'><div class='sidebar'>SIDEBAR</div><div class='main'><h1>設定</h1>
     <script>window.HAlloc=window.HAlloc||function(){};window.HCheck=window.HCheck||function(){};window.HRev=window.HRev||function(){};</script>
     <form method='post' action='/settings' data-toast='設定を保存しました'>
-    <div class='card'><h2>接続先（推論サーバー）</h2>
+    
+    <div class='card'><h2>接続先の選択</h2>
+    <p>現在の接続先：ローカル LLM（XeStrata）</p>
+    <div class='row'><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='local' checked> ローカル LLM（XeStrata）</label><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='zai' > Z.ai</label><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='sakura' > さくらの AI Engine</label></div>
+    <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
+    
+        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>Z.ai</legend>
+        <div class='row'>接続先URL（空欄なら既定：https://api.z.ai/api/paas/v4）<input type='text' name='zai_base_url' value="" placeholder="https://api.z.ai/api/paas/v4"></div>
+        <div class='row'>APIキー（未設定／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='zai_api_key' value='' autocomplete='new-password'></div>
+        <div class='row'>モデル <select name='zai_model'><option value='glm-4.7-flash' selected>GLM-4.7-Flash（無料）</option><option value='glm-4.5-flash' >GLM-4.5-Flash（無料）</option><option value='glm-5.3-flash' >GLM-5.3-Flash（課金：100万トークンあたり 入力 $0.15／出力 $0.50、料金確認日 2026-12-02）</option><option value='glm-5.3-flashx' >GLM-5.3-FlashX（課金：100万トークンあたり 入力 $0.37／出力 $1.25、料金確認日 2026-12-02）</option><option value='glm-5.4' >GLM-5.4（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='glm-5.3' >GLM-5.3（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='zai_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row'>2次修正用モデル <select name='zai_revise_model'><option value='' selected>通常のモデルと同じ</option><option value='glm-4.7-flash' >GLM-4.7-Flash（無料）</option><option value='glm-4.5-flash' >GLM-4.5-Flash（無料）</option><option value='glm-5.3-flash' >GLM-5.3-Flash（課金：100万トークンあたり 入力 $0.15／出力 $0.50、料金確認日 2026-12-02）</option><option value='glm-5.3-flashx' >GLM-5.3-FlashX（課金：100万トークンあたり 入力 $0.37／出力 $1.25、料金確認日 2026-12-02）</option><option value='glm-5.4' >GLM-5.4（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='glm-5.3' >GLM-5.3（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='zai_revise_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row'><label class='switch'><input type='checkbox' name='zai_thinking' value='1' checked><span class='sl'></span></label>思考を使う（OFF にすると、思考を止められるモデル（GLM-4.5-Flash）だけ思考なしで送ります。GLM-4.7-Flash などは思考を止められません）</div>
+        </fieldset>
+        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>さくらの AI Engine</legend>
+        <div class='row'>接続先URL（空欄なら既定：https://api.ai.sakura.ad.jp/v1）<input type='text' name='sakura_base_url' value="" placeholder="https://api.ai.sakura.ad.jp/v1"></div>
+        <div class='row'>APIキー（未設定／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='sakura_api_key' value='' autocomplete='new-password'></div>
+        <div class='row'>モデル <select name='sakura_model'><option value='gpt-oss-120b' selected>gpt-oss-120b（従量課金プランでは課金対象）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='sakura_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row'>2次修正用モデル <select name='sakura_revise_model'><option value='' selected>通常のモデルと同じ</option><option value='gpt-oss-120b' >gpt-oss-120b（従量課金プランでは課金対象）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='sakura_revise_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row'>契約プラン <select name='sakura_plan'><option value='free' >無償プラン（月3,000リクエストまで）</option><option value='paid' selected>従量課金プラン</option></select>（「（無料）」の表示はプランで決まります。分からなければ従量課金のままにしてください）</div>
+        </fieldset>
+    <div class='row'><label><input type='checkbox' name='ext_consent' value='1' >
+    <b>外部送信に同意します</b>（外部の接続先を選んで保存するときは必須。外部の間は全ページ上部に「外部送信中」の帯が出ます）</label></div>
+    </div>
+    <div class='card'><h2>接続先（ローカルの推論サーバー）</h2>
     <p>状態：モックモード</p>
     <div class='row'>接続先URL（XeStrata の OpenAI 互換API）<input type='text' name='strata_base_url' value="" placeholder='http://192.168.1.10:8080'></div>
     <div class='row'>APIキー（未設定／空欄なら変更しません。LAN 内でキー不要な場合は空のままでOK）<input type='password' name='strata_api_key' value=''></div>
@@ -184,10 +209,11 @@ h1{margin-top:.2em}
       check();
     })();
     </script>
+    <div class='card'><h2>外部の接続テスト</h2><p>保存済みの URL・API キーで接続を確かめます（先に保存してください）。</p><form method='post' action='/settings/test/zai' style='display:inline-block;margin-right:1em'><button>Z.ai の接続テスト</button></form><span class='muted'>無料モデルに固定の短い文を1回だけ送ります（max_tokens 16）</span><br><form method='post' action='/settings/test/sakura' style='display:inline-block;margin-right:1em'><button>さくらの AI Engine の接続テスト</button></form><span class='muted'>モデル一覧（/models）を取得します（無償枠は消費しません）</span><br></div>
     <div class='card'><h2>データのバックアップ／復元</h2>
     <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
     ボリュームを引き継げばデータはそのまま残ります。別の環境へ移す場合や、ボリュームごと作り直す場合に備えて、
-    データ一式を zip でバックアップ／復元できます。</p>
+    データ一式を zip でバックアップ／復元できます。API キーはバックアップに含めません（復元時は今のキーを引き継ぎます）。</p>
     <div class='row'><a href='/backup'><button>バックアップをダウンロード（zip）</button></a></div>
     <form method='post' action='/restore' enctype='multipart/form-data'>
     <div class='row'>バックアップ zip<input type='file' name='file' accept='.zip' required></div>

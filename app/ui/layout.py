@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 import db
 import llm
 import pipeline
+import providers
 from ui.scripts import POLL_SCRIPT, SIDEBAR_SCRIPT, UX_SCRIPT
 from ui.styles import CSS
 
@@ -219,6 +220,15 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
                 f"（DB 版 {db.DB_VERSION}／アプリ版 {db.SCHEMA_VERSION}）。"
                 "閲覧のみ可能で、生成ワーカーは停止しています。"
                 "アプリ（コンテナイメージ）を新しい版に更新してください。</div>") + body
+    try:
+        ext = providers.banner_text()
+    except Exception:
+        ext = ""
+    if ext:
+        # 外部の接続先を使っている間は全ページ上部に帯を出す（#41 PR ②）
+        body = ("<div class='ext-banner' role='status' style='background:#7a1f1f;color:#fff;"
+                "font-weight:700;padding:.5em .8em;border-radius:6px;margin:0 0 .8em'>"
+                f"{esc(ext)}　<a href='/settings' style='color:#ffd9d9'>設定で変更</a></div>") + body
     if live_url:
         auto = POLL_SCRIPT.replace("__URL__", json.dumps(live_url))
     elif refresh:

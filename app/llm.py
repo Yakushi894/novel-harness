@@ -388,6 +388,10 @@ def loaded_model():
     落ちているときに、画面表示のたびに接続待ちで固まらないようにするため。"""
     if MOCK:
         return os.environ.get("MOCK_LOADED_MODEL", "mock-q3")
+    pid = providers.active_provider_id()
+    if providers.is_external(pid):
+        # 外部は「ロード」の概念が無い：HTTP を打たず、設定のモデルを返す（#41 PR ②）
+        return providers.model(pid)
     if not base_url():
         return None
     now = time.time()
@@ -405,8 +409,15 @@ def loaded_model():
     return value
 
 
+# 外部の2次修正中だけ、使うモデルを差し替える（pipeline が .set() して戻す）。
+# ローカルはモデル切替をサーバー側で行うため使わない（#41 PR ②）。
+MODEL_OVERRIDE = contextvars.ContextVar("nh_model_override", default=None)
+
+
 def current_model():
     """API が現在サーブしているモデルID（相手先API準拠）。"""
+    if not MOCK and providers.external_active():
+        return MODEL_OVERRIDE.get() or loaded_model()
     m = loaded_model()
     return m if m else "strata"
 
@@ -427,6 +438,8 @@ def slots_status():
                     "is_processing": os.environ.get("MOCK_SLOTS_BUSY", "") == "1"}
         except ValueError:
             return None
+    if providers.external_active():
+        return None  # 外部に /slots は無い（表示側は推定値にフォールバック）
     if not base_url():
         return None
     now = time.time()
@@ -475,13 +488,20 @@ def _check_loops(content, think):
         raise LoopDetectedError("本文", info, content, think)
 
 
-def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
+def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
+                    url=None, headers=None, strict=False):
     """ストリーミング受信。戻り値は応答 JSON 相当の dict（message を組み立て済み）。
 
     生成中に一定量（200字）たまるたびループ検査と進捗通知（progress）をし、
     ループを検出したら接続を切って LoopDetectedError を投げる。
     ストリーミングが使えない応答（エラー応答、空応答、SSE でない形式など）の
     場合は _StreamUnsupported を投げ、呼び出し側が一括受信にフォールバックする。
+
+    strict=True は外部の接続先用（#41 仕様33）：一括受信への切り替えをせず、
+    200 以外は本文の error.code を読んで ExternalAPIError を投げる。
+    最初のチャンク前のタイムアウトは混雑（kind="congestion"）として扱う。
+    timeout_s は無通信の上限（httpx の read タイムアウト）として使う。
+    url／headers を省略したらローカルの URL・ヘッダ（従来どおり）。
     """
     body = dict(payload)
     body["stream"] = True
@@ -494,15 +514,18 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
     cancel_clock = time.time()
     usage = None
     timings = None
+    finish_reason = None
     chunks = 0
     started = time.time()
     try:
         # 接続タイムアウトだけ短く切る（#6：接続失敗を早く検知して再試行するため）
         with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
-            with client.stream("POST", _chat_url(),
-                               headers=_headers(), json=body) as r:
+            with client.stream("POST", url or _chat_url(),
+                               headers=headers or _headers(), json=body) as r:
                 if r.status_code != 200:
-                    r.read()
+                    raw = r.read()
+                    if strict:
+                        raise _external_error(r.status_code, raw)
                     raise _StreamUnsupported(f"status {r.status_code}")
                 if "application/json" in (r.headers.get("content-type") or ""):
                     # ストリーム指定を無視して一括 JSON が返ってきた場合はそのまま使う
@@ -526,6 +549,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
+                    if choices[0].get("finish_reason"):
+                        finish_reason = choices[0]["finish_reason"]
                     delta = choices[0].get("delta") or {}
                     c = delta.get("content") or ""
                     t = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -553,10 +578,17 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
                         cancel_clock = time.time()
                         if _cancel_requested():
                             raise JobCancelledError("ユーザーにより停止されました")
-    except (LoopDetectedError, _StreamUnsupported, JobCancelledError):
+    except (LoopDetectedError, _StreamUnsupported, JobCancelledError, ExternalAPIError):
         raise
     except httpx.HTTPError as e:
-        if isinstance(e, httpx.TimeoutException):
+        nothing = chunks == 0 and not content_parts and not think_parts
+        if strict and nothing:
+            if isinstance(e, httpx.TimeoutException):
+                # 最初のトークン前のタイムアウト＝混雑（仕様33。再試行は PR ③ の層）
+                raise ExternalAPIError("congestion", None, "first_token_timeout",
+                                       f"最初の応答が {timeout_s:.0f} 秒以内に届きませんでした")
+            raise  # 接続失敗など：一括受信に切り替えず、そのまま投げる
+        if isinstance(e, httpx.TimeoutException) and not strict:
             # タイムアウトはリトライ対象外（#6）。従来どおりの形で投げる
             if chunks == 0 and not content_parts and not think_parts:
                 raise _StreamUnsupported(str(e))
@@ -580,6 +612,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
         raise _StreamInterrupted(f"ストリーミング受信が中断しました：{e}",
                                  chars=content_len + think_len)
     if chunks == 0 and not content_parts and not think_parts:
+        if strict:
+            raise ExternalAPIError("other", 200, None, "応答が空でした")
         raise _StreamUnsupported("empty stream")
     j = {"model": model,
          "choices": [{"message": {"content": "".join(content_parts),
@@ -588,7 +622,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
         j["usage"] = usage
     if timings:
         j["timings"] = timings
-    j["_stream"] = {"chunks": chunks, "seconds": time.time() - started}
+    j["_stream"] = {"chunks": chunks, "seconds": time.time() - started,
+                    "finish_reason": finish_reason}
     return j
 
 
@@ -690,8 +725,219 @@ def _transport_local(payload, model, max_tokens, timeout_s, progress=None, phase
             _wait_before_retry(wait_s)
 
 
-# 接続先 ID → 送受信の関数。PR ② で "zai"／"sakura" に _transport_external を足す
-_TRANSPORTS = {"local": _transport_local}
+# --- 外部の接続先（#41 PR ②）---------------------------------------------
+# 外部はローカルと送受信を分ける（仕様33）：一括受信への切り替えはせず、
+# 200 以外は本文の業務コードで分類した ExternalAPIError を投げる。
+# 混雑（429）の再試行と 4.7→4.5 のフォールバックは PR ③ で、この外側に足す。
+
+# 外部の無通信の上限（秒）。全体の所要時間ではなく、最初のトークンまで・
+# チャンク間の待ちに掛ける（httpx の read タイムアウト）。長い生成でも
+# 思考・本文が流れている限り切れない
+EXTERNAL_IDLE_TIMEOUT_S = 50.0
+
+# Z.ai の業務コード（Phase 0・公式のエラーコード表）
+_ZAI_CONGESTION = {"1302", "1305"}
+_ZAI_QUOTA = {"1308", "1113"}
+_ZAI_CONFIG = {"1000", "1001", "1002", "1003", "1004", "1210", "1211", "1214"}
+_ZAI_TOO_LONG = {"1261"}
+
+
+class ExternalAPIError(RuntimeError):
+    """外部の接続先が返したエラー（分類済み）。
+
+    kind：congestion（混雑。PR ③ で再試行・フォールバックの対象）／quota（利用上限・残高）
+    ／config（キー・モデル名・パラメータの誤り）／too_long（入力が長すぎる）／
+    server（5xx）／other。status は HTTP ステータス、code は業務コード（あれば）。
+    メッセージに API キーやリクエスト本文は含めない。
+    """
+
+    KIND_JA = {"congestion": "混雑", "quota": "利用上限・残高", "config": "設定の誤り",
+               "too_long": "入力が長すぎる", "server": "サーバーエラー", "other": "エラー"}
+
+    def __init__(self, kind, status, code, detail="", where=None):
+        self.kind = kind
+        self.status = status
+        self.code = code
+        self.detail = (detail or "")[:200]
+        if where is None:
+            where = providers.PROVIDERS.get(providers.active_provider_id(), {}).get("label", "外部")
+        parts = [f"HTTP {status}" if status else "", f"コード {code}" if code else ""]
+        info = "・".join(p for p in parts if p)
+        super().__init__(f"外部の接続先（{where}）で{self.KIND_JA.get(kind, 'エラー')}"
+                         + (f"（{info}）" if info else "")
+                         + (f"：{self.detail}" if self.detail else ""))
+
+
+def _external_error(status, raw, where=None):
+    """200 以外の応答本文から ExternalAPIError を作る（where は接続先名。省略時は使用中の接続先）。"""
+    code = msg = None
+    try:
+        err = json.loads((raw or b"").decode("utf-8", "replace")).get("error")
+        if isinstance(err, dict):
+            code = err.get("code")
+            msg = err.get("message")
+        elif isinstance(err, str):
+            msg = err
+    except (ValueError, AttributeError):
+        pass
+    code = str(code) if code not in (None, "") else None
+    if status == 429:
+        # 業務コードで利用上限と分かるもの以外は混雑扱い（読めない 429 も含める。Phase 0）
+        kind = "quota" if code in _ZAI_QUOTA else "congestion"
+    elif code in _ZAI_CONGESTION:
+        kind = "congestion"
+    elif code in _ZAI_QUOTA:
+        kind = "quota"
+    elif code in _ZAI_TOO_LONG:
+        kind = "too_long"
+    elif status in (401, 403) or code in _ZAI_CONFIG or status in (400, 404, 422):
+        kind = "config"
+    elif status and status >= 500:
+        kind = "server"
+    else:
+        kind = "other"
+    return ExternalAPIError(kind, status, code, msg or "", where=where)
+
+
+class OutputTruncatedError(RuntimeError):
+    """出力上限（max_tokens）で切れ、本文が空だった（仕様34：思考が使い切った等）。"""
+
+
+# 本文系の呼び出しが出力上限で途中まで切れたときの通知先（仕様34）。
+# pipeline がジョブ開始時に .set() する。呼び出し形式：TRUNCATION_NOTICE(phase, chars)
+TRUNCATION_NOTICE = contextvars.ContextVar("nh_truncation_notice", default=None)
+
+
+def _external_headers(pid):
+    h = {"Content-Type": "application/json"}
+    k = providers.api_key(pid)
+    if k:
+        h["Authorization"] = f"Bearer {k}"
+    return h
+
+
+def build_payload_external(pid, model, system, user, max_tokens, temperature):
+    """外部へ送る chat/completions の本文（reasoning_budget_tokens は送らない）。
+
+    思考を止める設定で、モデルが切替可能（GLM-4.5-Flash）なら
+    thinking: {"type": "disabled"} を付ける（仕様35。強制のモデルには付けない）。
+    """
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    if providers.thinking_disabled(pid, model):
+        payload["thinking"] = {"type": "disabled"}
+    return payload
+
+
+def _is_retryable_external(e):
+    """外部での通信断リトライの対象か。混雑（429 等）はここでは再試行しない
+    （PR ③ の混雑リトライ層が 15 秒間隔で扱う）。5xx のうち 502/503/504 と、
+    接続失敗・途中切断だけを対象にする（ローカルの #6 と同じ範囲）。"""
+    if isinstance(e, ExternalAPIError):
+        return e.kind == "server" and e.status in (502, 503, 504)
+    return _is_retryable(e)
+
+
+def _transport_external(payload, model, max_tokens, timeout_s, progress=None, phase=None):
+    """外部（Z.ai・さくら）との送受信（#41 PR ②・仕様33）。
+
+    ストリーミングのみ（一括受信への切り替えはしない）。通信断の再試行は
+    ローカルと同じ設定（回数・待ち秒）を使うが、混雑は再試行しない。
+    """
+    pid = providers.active_provider_id()
+    url = providers.join_url(providers.base_url(pid), providers.PROVIDERS[pid]["chat_path"])
+    headers = _external_headers(pid)
+    idle = min(float(timeout_s), EXTERNAL_IDLE_TIMEOUT_S)
+    max_retries = retry_max()
+    attempt = 0
+    while True:
+        try:
+            return _chat_streaming(payload, model, max_tokens, idle, progress=progress,
+                                   url=url, headers=headers, strict=True)
+        except (JobCancelledError, LoopDetectedError):
+            raise
+        except Exception as e:
+            if attempt >= max_retries or not _is_retryable_external(e):
+                raise
+            attempt += 1
+            wait_s = retry_wait(attempt)
+            notice = RETRY_NOTICE.get()
+            if notice:
+                try:
+                    notice(attempt, max_retries, wait_s, getattr(e, "chars", 0), phase)
+                except Exception:
+                    pass
+            LAST_THINKING.set("")
+            _phase_report("prefill")
+            _wait_before_retry(wait_s)
+
+
+def _check_truncation(j, content, phase):
+    """finish_reason: length の検出（仕様34。外部のみ・ローカルは別 PR）。
+
+    本文が空なら OutputTruncatedError で失敗させる（空の章を完成扱いにしない）。
+    途中まであれば、本文系の呼び出しに限りお知らせで知らせる（「続き」で埋める）。
+    """
+    fr = (j.get("_stream") or {}).get("finish_reason")
+    if fr is None:
+        try:
+            fr = j["choices"][0].get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            fr = None
+    if fr != "length":
+        return
+    if not (content or "").strip():
+        raise OutputTruncatedError(
+            "出力上限（max_tokens）に達して本文が空のまま終わりました（思考が上限を使い切った"
+            "可能性があります）。Max Tokens を増やすか、思考を止める設定を試してください")
+    if _BODY_CALL.get():
+        cb = TRUNCATION_NOTICE.get()
+        if cb:
+            try:
+                cb(phase, len(content))
+            except Exception:
+                pass
+
+
+def _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
+                   progress=None, phase=None):
+    """外部での chat() 本体：出力上限の頭打ち→送受信→usage・思考・ループ・切れの検査。"""
+    if not providers.base_url(pid):
+        raise RuntimeError(f"{providers.PROVIDERS[pid]['label']} の接続先 URL が未設定です。")
+    if not providers.api_key(pid):
+        raise RuntimeError(f"{providers.PROVIDERS[pid]['label']} の API キーが未設定です。"
+                           "Web UI の「設定」画面で設定してください。")
+    # 頭打ち：min(配分値, max_out, ctx − 入力見積もり)。入力は切り詰めない（変更D）
+    max_tokens = providers.cap_max_tokens(pid, model, max_tokens,
+                                          len(system or "") + len(user or ""))
+    payload = build_payload_external(pid, model, system, user, max_tokens, temperature)
+    if _cancel_requested():
+        raise JobCancelledError("ユーザーにより停止されました")
+    transport = _TRANSPORTS[pid]
+    j = transport(payload, model, max_tokens, timeout_s, progress=progress, phase=phase)
+    _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
+    content, think = _split_thinking(j["choices"][0]["message"])
+    LAST_THINKING.set(think)
+    _check_loops(content, think)
+    _check_truncation(j, content, phase)
+    if progress:
+        try:
+            progress(content, think)
+        except Exception:
+            pass
+    return content
+
+
+# 接続先 ID → 送受信の関数
+_TRANSPORTS = {"local": _transport_local, "zai": _transport_external,
+               "sakura": _transport_external}
 
 
 def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
@@ -736,12 +982,16 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
             except Exception:
                 pass
         return text
+    pid = providers.active_provider_id()
+    if providers.is_external(pid):
+        return _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
+                              progress=progress, phase=phase)
     if not base_url():
         raise RuntimeError("推論サーバーのURLが未設定です。Web UI の「設定」画面で接続先（XeStrata）を設定してください。")
     payload = build_payload(model, system, user, max_tokens, temperature)
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
-    transport = _TRANSPORTS[providers.active_provider_id()]
+    transport = _TRANSPORTS["local"]
     j = transport(payload, model, max_tokens, timeout_s, progress=progress, phase=phase)
     _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
     content, think = _split_thinking(j["choices"][0]["message"])
@@ -761,8 +1011,8 @@ def wait_for_model(model_hint, should_stop, on_wait=None, poll_s=60.0):
     タイムアウトで失敗させないための要。should_stop() が True を返したら中断する。
     on_wait(elapsed_s) は再通知などのために定期的に呼ばれる。
     """
-    if MOCK:
-        return True
+    if MOCK or providers.external_active():
+        return True  # モデル切替待ちはローカル専用（#41 PR ②）
     start = time.time()
     last_notice = 0.0
     while True:
@@ -786,6 +1036,8 @@ def wait_for_model_change(from_model, hint=None, should_stop=None, on_wait=None,
     """
     if MOCK:
         return os.environ.get("MOCK_LOADED_MODEL", "mock-q4")
+    if providers.external_active():
+        return loaded_model()  # モデル切替待ちはローカル専用（#41 PR ②）
     start = time.time()
     last_notice = 0.0
     while True:

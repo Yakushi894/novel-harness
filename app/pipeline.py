@@ -18,6 +18,7 @@ import traceback
 import db
 import llm
 import prompts
+import providers
 import search
 from notify import notify
 
@@ -2010,6 +2011,26 @@ def do_revise_all(job, work):
         db.set_setting(f"work:{work['id']}:revise_model", str(llm.loaded_model() or ""))
         notify(f"【小説ハーネス】「{work['title']}」の仕上げ修正が完了しました（モデル切替なし）。")
         return
+    pid = providers.active_provider_id()
+    if providers.is_external(pid) and not llm.MOCK:
+        # 外部はモデル切替をサーバー側で待たない：接続先ごとの「修正用モデル」を
+        # 指定して送る（#41 PR ②。空なら通常のモデルのまま）
+        main_model = providers.model(pid)
+        new_model = providers.revise_model(pid)
+        set_stage(work["id"], "revising")
+        db.set_setting(f"work:{work['id']}:revise_model", new_model)
+        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+        token = llm.MODEL_OVERRIDE.set(new_model)
+        try:
+            ok = revise_chapters(job, work, chapters, model_changed=new_model != main_model)
+        finally:
+            llm.MODEL_OVERRIDE.reset(token)
+        if not ok:
+            return
+        set_stage(work["id"], "done")
+        notify(f"【小説ハーネス】「{work['title']}」の2次修正が完了しました（使用モデル：{new_model}）。"
+               "出力ページからダウンロードできます。")
+        return
     set_stage(work["id"], "wait_model")
     from_model = db.get_setting(f"work:{work['id']}:draft_model", "")
     hint = revise_hint()
@@ -2100,6 +2121,8 @@ def resolve_term(work, term):
 
 
 def add_notice(work, body):
+    # 外部の接続先を使っている間は接続先名を添える（#41 PR ②。ローカルは従来の文面）
+    body = body + providers.notice_suffix()
     # 直前と同文のお知らせは重ねて出さない（停止を繰り返した際の同文連投対策）
     last = db.one("SELECT body FROM notices WHERE work_id=? ORDER BY id DESC LIMIT 1",
                   (work["id"],))
@@ -2119,6 +2142,13 @@ def _retry_notice_text(attempt, total, wait_s, chars, phase):
     label = phase or "生成"
     return (f"{label}：推論サーバーとの接続が切れたため再試行します"
             f"（{attempt}/{total}、切断までに約{chars}文字受信、{wait_s}秒後に再試行）")
+
+
+def _truncation_notice_text(phase, chars):
+    """本文系の出力が上限で途中まで切れたときのお知らせ文（#41 仕様34）。"""
+    label = phase or "生成"
+    return (f"{label}：出力上限（Max Tokens）に達したため、本文が約{chars}文字の途中で"
+            "切れています。必要なら「続き」で書き足してください")
 
 
 def _queue_left(work_id):
@@ -2632,6 +2662,8 @@ def worker_loop():
                 llm.RETRY_NOTICE.set((lambda w: lambda attempt, total, wait_s, chars, phase:
                                       add_notice(w, _retry_notice_text(
                                           attempt, total, wait_s, chars, phase)))(work))
+                llm.TRUNCATION_NOTICE.set((lambda w: lambda phase, chars:
+                                           add_notice(w, _truncation_notice_text(phase, chars)))(work))
             llm._PHASE_WID.set(job["work_id"])
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
             if work:
@@ -2678,6 +2710,7 @@ def worker_loop():
                 llm.USAGE_SINK.set(None)
                 llm.CANCEL_CHECK.set(None)
                 llm.RETRY_NOTICE.set(None)
+                llm.TRUNCATION_NOTICE.set(None)
                 llm._PHASE_WID.set(None)
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",
