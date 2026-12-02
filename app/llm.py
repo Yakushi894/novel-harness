@@ -16,6 +16,8 @@ import time
 
 import httpx
 
+import providers
+
 ENV_BASE_URL = os.environ.get("STRATA_BASE_URL", "")
 ENV_API_KEY = os.environ.get("STRATA_API_KEY", "")
 MOCK = os.environ.get("MOCK_LLM", "0") == "1"
@@ -43,6 +45,22 @@ def _headers():
     if k:
         h["Authorization"] = f"Bearer {k}"
     return h
+
+
+# --- 接続先ごとの URL（#41 PR ①）---------------------------------------
+# ローカル（XeStrata）は従来どおり {接続先URL}/v1/chat/completions 等。
+# 外部（Z.ai は /v1 を含まない）を足すときに、パスの違いをここで吸収する。
+
+def _chat_url():
+    return providers.join_url(base_url(), providers.provider_spec("local")["chat_path"])
+
+
+def _models_url():
+    return providers.join_url(base_url(), providers.provider_spec("local")["models_path"])
+
+
+def _slots_url():
+    return providers.join_url(base_url(), providers.provider_spec("local")["slots_path"])
 
 
 # ジョブ・呼び出し単位の状態は ContextVar で持つ（#8 項目4）。pipeline が
@@ -377,7 +395,7 @@ def loaded_model():
         return _MODEL_CACHE["value"]
     value = None
     try:
-        r = httpx.get(f"{base_url()}/v1/models", headers=_headers(), timeout=2)
+        r = httpx.get(_models_url(), headers=_headers(), timeout=2)
         r.raise_for_status()
         data = r.json().get("data", [])
         value = str(data[0].get("id", "")) if data else ""
@@ -416,7 +434,7 @@ def slots_status():
         return _SLOTS_CACHE["value"]
     value = None
     try:
-        r = httpx.get(f"{base_url()}/slots", headers=_headers(), timeout=2)
+        r = httpx.get(_slots_url(), headers=_headers(), timeout=2)
         r.raise_for_status()
         data = r.json()
         if isinstance(data, list):
@@ -481,7 +499,7 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None):
     try:
         # 接続タイムアウトだけ短く切る（#6：接続失敗を早く検知して再試行するため）
         with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
-            with client.stream("POST", f"{base_url()}/v1/chat/completions",
+            with client.stream("POST", _chat_url(),
                                headers=_headers(), json=body) as r:
                 if r.status_code != 200:
                     r.read()
@@ -584,7 +602,7 @@ def _chat_once(payload, timeout_s):
         try:
             with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
                 box["client"] = client
-                r = client.post(f"{base_url()}/v1/chat/completions",
+                r = client.post(_chat_url(),
                                 headers=_headers(), json=payload)
                 r.raise_for_status()
                 box["j"] = r.json()
@@ -606,6 +624,74 @@ def _chat_once(payload, timeout_s):
     if "err" in box:
         raise box["err"]
     return box["j"]
+
+
+def build_payload(model, system, user, max_tokens, temperature):
+    """ローカル（XeStrata）へ送る chat/completions の本文を組み立てる（#41 PR ①）。
+
+    reasoning_budget_tokens は llama.cpp 系の独自パラメータなので、ローカルにだけ
+    付ける。外部の接続先は PR ② で別の組み立て（思考の切替など）を足す。
+    """
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    rb = reasoning_budget()
+    if rb > 0:
+        payload["reasoning_budget_tokens"] = rb
+    return payload
+
+
+def _transport_local(payload, model, max_tokens, timeout_s, progress=None, phase=None):
+    """ローカル（XeStrata）との送受信（#41 PR ①：chat() から切り出し。挙動は従来どおり）。
+
+    ストリーミングで受け、非対応・200 以外・最初のチャンク前のタイムアウトでは
+    一括受信（_chat_once）に切り替える（モデル読み込み中の 503 などへの対応）。
+    一時的な通信断（接続失敗・途中切断・502/503/504）は、この関数全体を覆って
+    再試行する（#6）。502 等は _chat_streaming の _StreamUnsupported 経由で
+    一括受信に落ちた先で起きるため、streaming 側だけでは足りない。
+
+    外部の接続先はこの作りを使わない（429 の同一要求を即座に送り直してしまうため・
+    仕様33）。PR ② で別の送受信（_transport_external）を足す。
+    """
+    max_retries = retry_max()
+    attempt = 0
+    while True:
+        try:
+            try:
+                return _chat_streaming(payload, model, max_tokens, timeout_s, progress=progress)
+            except _StreamUnsupported:
+                _phase_report("wait")
+                return _chat_once(payload, timeout_s)
+        except (JobCancelledError, LoopDetectedError):
+            raise
+        except Exception as e:
+            if attempt >= max_retries or not _is_retryable(e):
+                raise
+            attempt += 1
+            wait_s = retry_wait(attempt)
+            notice = RETRY_NOTICE.get()
+            if notice:
+                try:
+                    notice(attempt, max_retries, wait_s,
+                           getattr(e, "chars", 0), phase)
+                except Exception:
+                    pass
+            # 再試行前に途中経過をリセットする（#6）：Think は空に戻し、
+            # ループ検出の累積は次の試行の _chat_streaming が新規に始める。
+            # 部分保存は次の試行の progress 保存で上書きされる
+            LAST_THINKING.set("")
+            _phase_report("prefill")
+            _wait_before_retry(wait_s)
+
+
+# 接続先 ID → 送受信の関数。PR ② で "zai"／"sakura" に _transport_external を足す
+_TRANSPORTS = {"local": _transport_local}
 
 
 def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
@@ -652,53 +738,11 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
         return text
     if not base_url():
         raise RuntimeError("推論サーバーのURLが未設定です。Web UI の「設定」画面で接続先（XeStrata）を設定してください。")
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-    }
-    rb = reasoning_budget()
-    if rb > 0:
-        payload["reasoning_budget_tokens"] = rb
+    payload = build_payload(model, system, user, max_tokens, temperature)
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
-    # 一時的な通信断（接続失敗・途中切断・502/503/504）は chat() 全体を
-    # 覆って再試行する（#6）。502 等は _chat_streaming の _StreamUnsupported
-    # 経由で一括受信に落ちた先で起きるため、streaming 側だけでは足りない
-    max_retries = retry_max()
-    attempt = 0
-    while True:
-        try:
-            try:
-                j = _chat_streaming(payload, model, max_tokens, timeout_s, progress=progress)
-            except _StreamUnsupported:
-                _phase_report("wait")
-                j = _chat_once(payload, timeout_s)
-            break
-        except (JobCancelledError, LoopDetectedError):
-            raise
-        except Exception as e:
-            if attempt >= max_retries or not _is_retryable(e):
-                raise
-            attempt += 1
-            wait_s = retry_wait(attempt)
-            notice = RETRY_NOTICE.get()
-            if notice:
-                try:
-                    notice(attempt, max_retries, wait_s,
-                           getattr(e, "chars", 0), phase)
-                except Exception:
-                    pass
-            # 再試行前に途中経過をリセットする（#6）：Think は空に戻し、
-            # ループ検出の累積は次の試行の _chat_streaming が新規に始める。
-            # 部分保存は次の試行の progress 保存で上書きされる
-            LAST_THINKING.set("")
-            _phase_report("prefill")
-            _wait_before_retry(wait_s)
+    transport = _TRANSPORTS[providers.active_provider_id()]
+    j = transport(payload, model, max_tokens, timeout_s, progress=progress, phase=phase)
     _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
     content, think = _split_thinking(j["choices"][0]["message"])
     LAST_THINKING.set(think)
