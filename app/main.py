@@ -40,7 +40,7 @@ async def _lifespan(_app):
 
 app = FastAPI(title="novel-harness", lifespan=_lifespan)
 
-APP_VERSION = "1.95"
+APP_VERSION = "1.96"
 DOCKERHUB_URL = "https://hub.docker.com/r/yuichi894/novel-harness"
 DOCKERHUB_SVG = (
     "<svg width='58' height='42' viewBox='0 0 58 42' xmlns='http://www.w3.org/2000/svg' "

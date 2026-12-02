@@ -19,9 +19,9 @@ def _no_mock(monkeypatch):
     monkeypatch.setattr(llm, "MOCK", False)
     monkeypatch.setattr(llm, "base_url", lambda: "http://stub")
     monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
-    monkeypatch.setattr(llm, "RETRY_NOTICE", None)
-    monkeypatch.setattr(llm, "CANCEL_CHECK", None)
-    monkeypatch.setattr(llm, "USAGE_SINK", None)
+    llm.RETRY_NOTICE.set(None)
+    llm.CANCEL_CHECK.set(None)
+    llm.USAGE_SINK.set(None)
 
 
 def _unsupported(payload, model, max_tokens, timeout_s, progress=None):
@@ -40,8 +40,7 @@ def test_retry_on_connect_error(monkeypatch):
 
     monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
     monkeypatch.setattr(llm, "_chat_once", once)
-    monkeypatch.setattr(llm, "RETRY_NOTICE",
-                        lambda a, t, w, c, p: notices.append((a, t, w, c, p)))
+    llm.RETRY_NOTICE.set(lambda a, t, w, c, p: notices.append((a, t, w, c, p)))
     assert llm.chat("m", "sys", "user", phase="第1章 本文を生成中") == "応答本文"
     assert calls["once"] == 2
     assert len(notices) == 1 and notices[0][0] == 1 and notices[0][4] == "第1章 本文を生成中"
@@ -112,8 +111,7 @@ def test_stream_interrupted_retried_with_chars(monkeypatch):
         return _ok_j()
 
     monkeypatch.setattr(llm, "_chat_streaming", stream)
-    monkeypatch.setattr(llm, "RETRY_NOTICE",
-                        lambda a, t, w, c, p: notices.append(c))
+    llm.RETRY_NOTICE.set(lambda a, t, w, c, p: notices.append(c))
     assert llm.chat("m", "sys", "user") == "応答本文"
     assert calls["stream"] == 2
     assert notices == [1234]
@@ -140,7 +138,7 @@ def test_cancel_during_retry_wait(monkeypatch):
         state["n"] += 1
         return state["n"] > 1
 
-    monkeypatch.setattr(llm, "CANCEL_CHECK", check)
+    llm.CANCEL_CHECK.set(check)
     monkeypatch.setattr(llm, "_chat_streaming", _unsupported)
     monkeypatch.setattr(llm, "_chat_once",
                         lambda p, t: (_ for _ in ()).throw(
@@ -182,10 +180,28 @@ class _FakeClient:
 
 def test_interrupted_stream_reports_partial_usage(monkeypatch):
     records = []
-    monkeypatch.setattr(llm, "USAGE_SINK", records.append)
+    llm.USAGE_SINK.set(records.append)
     monkeypatch.setattr(llm.httpx, "Client", _FakeClient)
     payload = {"model": "m", "messages": [{"role": "user", "content": "依頼文"}]}
     with pytest.raises(llm._StreamInterrupted) as ei:
         llm._chat_streaming(payload, "m", 100, 10.0)
     assert ei.value.chars == 1
     assert records and records[0]["completion_tokens"] == 2
+
+
+def test_contextvars_isolation():
+    """#8 項目4：llm のジョブ単位状態はコンテキストごとに独立する。"""
+    import contextvars
+
+    llm.LAST_THINKING.set("外側")
+    seen = {}
+
+    def inner():
+        seen["initial"] = llm.LAST_THINKING.get()
+        llm.LAST_THINKING.set("内側")
+        seen["sink"] = llm.USAGE_SINK.get()
+
+    contextvars.Context().run(inner)
+    assert seen["initial"] == ""       # 別コンテキストでは既定値
+    assert seen["sink"] is None
+    assert llm.LAST_THINKING.get() == "外側"  # 外側は汚染されない

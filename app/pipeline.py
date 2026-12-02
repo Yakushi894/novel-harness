@@ -596,7 +596,7 @@ def _sync_plan_from_body(work, ch, actual_state):
 
 def save_think(work, ch):
     """直前の本文生成の thinking を成果物として残す（章ページで表示する）。"""
-    think = (llm.LAST_THINKING or "").strip()
+    think = (llm.LAST_THINKING.get() or "").strip()
     if think:
         save_artifact(work, ch, "think", f"ch{ch['number']:03d}_think.txt", think)
 
@@ -2454,13 +2454,13 @@ def worker_loop():
                 continue
             db.run("UPDATE jobs SET status='running', updated_at=? WHERE id=?", (db.now(), job["id"]))
             work = db.one("SELECT * FROM works WHERE id=?", (job["work_id"],))
-            llm.USAGE_SINK = _usage_sink_for(job["id"])
-            llm.CANCEL_CHECK = (lambda jid: lambda: _cancelled({"id": jid}))(job["id"])
+            llm.USAGE_SINK.set(_usage_sink_for(job["id"]))
+            llm.CANCEL_CHECK.set((lambda jid: lambda: _cancelled({"id": jid}))(job["id"]))
             if work:
-                llm.RETRY_NOTICE = (lambda w: lambda attempt, total, wait_s, chars, phase:
-                                    add_notice(w, _retry_notice_text(
-                                        attempt, total, wait_s, chars, phase)))(work)
-            llm._PHASE_WID = job["work_id"]
+                llm.RETRY_NOTICE.set((lambda w: lambda attempt, total, wait_s, chars, phase:
+                                      add_notice(w, _retry_notice_text(
+                                          attempt, total, wait_s, chars, phase)))(work))
+            llm._PHASE_WID.set(job["work_id"])
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
             if work:
                 add_notice(work, f"「{label}」を開始しました。生成中です"
@@ -2501,10 +2501,10 @@ def worker_loop():
                     set_stage(work["id"], "failed")
                     notify(f"【小説ハーネス】「{work['title']}」の工程でエラーが発生しました：{str(e)[:200]}")
             finally:
-                llm.USAGE_SINK = None
-                llm.CANCEL_CHECK = None
-                llm.RETRY_NOTICE = None
-                llm._PHASE_WID = None
+                llm.USAGE_SINK.set(None)
+                llm.CANCEL_CHECK.set(None)
+                llm.RETRY_NOTICE.set(None)
+                llm._PHASE_WID.set(None)
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",
                                 f"live:phase_at:{work['id']}"):

@@ -8,6 +8,7 @@ GUI からコンテナを起動しただけでも、後から画面で設定で�
 ストリーミング非対応のサーバーでは従来の一括受信に自動でフォールバックし、
 そちらでも受信後に同じループ検査を行う。
 """
+import contextvars
 import json
 import os
 import re
@@ -44,32 +45,40 @@ def _headers():
     return h
 
 
+# ジョブ・呼び出し単位の状態は ContextVar で持つ（#8 項目4）。pipeline が
+# ジョブ開始時に .set() し、chat() の実行コンテキスト内でのみ見えるため、
+# 将来ジョブを並行実行しても互いの状態が混ざらない。
+
 # ジョブ実行中、pipeline がここに集計用コールバックを設定する（usage の記録用）。
-USAGE_SINK = None
+USAGE_SINK = contextvars.ContextVar("nh_usage_sink", default=None)
 
 # ジョブ実行中、pipeline がここに「取消要求があるか」を返すコールバックを設定する。
 # chat() は生成中もこれを定期的に確認し、取消されたら接続を切って
 # JobCancelledError で中断する（従来は工程の合間でしか取消が効かなかった）。
-CANCEL_CHECK = None
+CANCEL_CHECK = contextvars.ContextVar("nh_cancel_check", default=None)
 
 # ジョブ実行中、pipeline がここに「通信断で再試行する」通知用コールバックを
 # 設定する（#6）。呼び出し形式：RETRY_NOTICE(attempt, max_retries, wait_s,
 # chars_received, phase)。お知らせへの表示に使う。
-RETRY_NOTICE = None
+RETRY_NOTICE = contextvars.ContextVar("nh_retry_notice", default=None)
 
-# 現在の処理フェーズの通知先（pipeline が設定する）。chat(phase=...) で渡された
-# 「第N章 本文を生成中」等のラベルと状態（prefill=読み込み中／gen=生成中／
-# wait=一括受信の応答待ち）を、対象ワークスペース ID とともに通知する。
-# ハーネスの画面（サイドバー・現在の作業パネル）が「いま何をしているか」を出すため。
+# 現在の処理フェーズの通知先（pipeline が import 時に一度だけ設定する）。
+# chat(phase=...) で渡された「第N章 本文を生成中」等のラベルと状態
+# （prefill=読み込み中／gen=生成中／wait=一括受信の応答待ち）を、対象
+# ワークスペース ID とともに通知する。ハーネスの画面（サイドバー・現在の
+# 作業パネル）が「いま何をしているか」を出すため。
+# ※PHASE_SINK だけは ContextVar にしない：import 時にメインスレッドで
+# 設定する値がワーカースレッドから見えなくなるため（定数的な扱い）。
 PHASE_SINK = None
-_PHASE = None
-_PHASE_WID = None
+_PHASE = contextvars.ContextVar("nh_phase", default=None)
+_PHASE_WID = contextvars.ContextVar("nh_phase_wid", default=None)
 
 
 def _phase_report(state):
-    if PHASE_SINK and _PHASE and _PHASE_WID:
+    phase, wid = _PHASE.get(), _PHASE_WID.get()
+    if PHASE_SINK and phase and wid:
         try:
-            PHASE_SINK(_PHASE_WID, _PHASE, state)
+            PHASE_SINK(wid, phase, state)
         except Exception:
             pass
 
@@ -79,16 +88,17 @@ class JobCancelledError(RuntimeError):
 
 
 def _cancel_requested():
-    if not CANCEL_CHECK:
+    cb = CANCEL_CHECK.get()
+    if not cb:
         return False
     try:
-        return bool(CANCEL_CHECK())
+        return bool(cb())
     except Exception:
         return False
 
 # 直近の chat() 呼び出しでモデルが返した thinking（思考過程）。
 # XeStrata は message.reasoning_content に入れて返す。本文とは分けて保持する。
-LAST_THINKING = ""
+LAST_THINKING = contextvars.ContextVar("nh_last_thinking", default="")
 
 
 class LoopDetectedError(RuntimeError):
@@ -297,7 +307,8 @@ def _report_usage(j, max_tokens, req_chars=0):
     サイドバーの Fill・速度が永遠に更新されなくなるため、リクエスト文字数と
     受信チャンク数から推定して埋める（rec["estimated"]=True で区別する）。
     """
-    if not USAGE_SINK:
+    sink = USAGE_SINK.get()
+    if not sink:
         return
     u = j.get("usage") or {}
     details = u.get("completion_tokens_details") or {}
@@ -339,7 +350,7 @@ def _report_usage(j, max_tokens, req_chars=0):
         "estimated": estimated,
     }
     try:
-        USAGE_SINK(rec)
+        sink(rec)
     except Exception:
         pass
 
@@ -419,8 +430,8 @@ def slots_status():
     return value
 
 
-# chat(body=True) で呼ばれた本文系呼び出しの間だけ True（呼び出しは直列前提）。
-_BODY_CALL = False
+# chat(body=True) で呼ばれた本文系呼び出しの間だけ True（#8：ContextVar 化）。
+_BODY_CALL = contextvars.ContextVar("nh_body_call", default=False)
 
 
 def _check_loops(content, think):
@@ -431,7 +442,7 @@ def _check_loops(content, think):
     """
     if _setting("loop_detect") == "0":
         return
-    if _setting("loop_body_only") == "1" and not _BODY_CALL:
+    if _setting("loop_body_only") == "1" and not _BODY_CALL.get():
         return
     info = detect_loop(think)
     if info:
@@ -608,9 +619,8 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
     phase は「第N章 本文を生成中」等の表示用ラベルで、PHASE_SINK 経由で
     画面に現在の処理として表示される（読み込み中→生成中の遷移も通知する）。
     """
-    global LAST_THINKING, _BODY_CALL, _PHASE
-    _BODY_CALL = body
-    _PHASE = phase
+    _BODY_CALL.set(body)
+    _PHASE.set(phase)
     if phase:
         _phase_report("prefill")
     if model in (None, "", "auto"):
@@ -625,13 +635,13 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
         max_tokens = min(max_tokens, int(_win * 0.9))
     if MOCK:
         text = _mock_response(system, user)
-        LAST_THINKING = "（モック思考）この章では手紙の差出人への伏線を置き、灯台守の口調を資料どおりに保つ。視点は三人称のまま、場面は港の夕景から始める。"
+        LAST_THINKING.set("（モック思考）この章では手紙の差出人への伏線を置き、灯台守の口調を資料どおりに保つ。視点は三人称のまま、場面は港の夕景から始める。")
         _report_usage({"usage": {"prompt_tokens": 1200, "completion_tokens": 800,
                                  "completion_tokens_details": {"reasoning_tokens": 35}},
                         "model": model}, max_tokens)
         if progress:
             try:
-                progress(text, LAST_THINKING)
+                progress(text, LAST_THINKING.get())
             except Exception:
                 pass
         return text
@@ -671,21 +681,22 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
                 raise
             attempt += 1
             wait_s = retry_wait(attempt)
-            if RETRY_NOTICE:
+            notice = RETRY_NOTICE.get()
+            if notice:
                 try:
-                    RETRY_NOTICE(attempt, max_retries, wait_s,
-                                 getattr(e, "chars", 0), phase)
+                    notice(attempt, max_retries, wait_s,
+                           getattr(e, "chars", 0), phase)
                 except Exception:
                     pass
             # 再試行前に途中経過をリセットする（#6）：Think は空に戻し、
             # ループ検出の累積は次の試行の _chat_streaming が新規に始める。
             # 部分保存は次の試行の progress 保存で上書きされる
-            LAST_THINKING = ""
+            LAST_THINKING.set("")
             _phase_report("prefill")
             _wait_before_retry(wait_s)
     _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
     content, think = _split_thinking(j["choices"][0]["message"])
-    LAST_THINKING = think
+    LAST_THINKING.set(think)
     _check_loops(content, think)
     if progress:
         try:
