@@ -87,11 +87,11 @@ h1{margin-top:.2em}
     </div>
     
     
-    <div class='card'><h2>Web検索（用語・キャラクター）</h2><form method='post' action='/works/N/search'><input type='hidden' name='mode' value='word'><div class='row'>単語・新語・造語<input type='text' name='term' required></div><button>意味を検索して用語メモを作成</button></form><p>モデルが知らない単語の意味を日本語 Wiktionary / Wikipedia / Web から調べ、用語メモとして生成に反映します。外部へ送るのは検索語だけで、原稿本文は送りません。</p><form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='term_check'><button>用語チェックを実行（モデルが知らない単語を自動で調べる）</button></form><p>素材や本文に出てきた未知の単語をモデルに指摘させ、用語DBにあれば再検索せず、なければ検索して用語DBに追加します。概要生成と1次出力の前にも自動で実行されます。</p></div>
+    
     <div class='card'><h2>現在の作業・お知らせ</h2><div id='dyn-current'><p>まだ工程は実行されていません。</p></div></div>
     <div class='card'><h2>工程の実行</h2>
     <p>モード：<b>切替モード（1次出力→モデル切替→2次修正）</b>（作品情報で変更できます）</p>
-    <form method='post' action='/works/N/websearch'><input type='hidden' name='web_search' value='0'><p>インターネットから単語の意味を取得：<b>ON</b> <button>OFFにする</button> <span style='color:#8b93a1'>（OFFの間は、用語の自動チェック・検索をこの作品では行いません）</span></p></form>
+    <p>インターネットから単語の意味を取得：<b>OFF</b>（全体設定でWeb検索が無効になっています）</p>
     <form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='outline'><button>2. 次章の内容①：各章概要を生成</button> <span style='color:#1a7f37;font-weight:700'>✔ 終了済み</span></form>
     <form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='expand_plans'><button>2. 次章の内容②：各章を展開（展開計画：詳細概要・開始/終了状態・内容詳細を章ごとに連鎖生成）</button></form>
     <form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='generate_chapters'><button>3. 1次出力（本文生成・現在ロード中のモデル）</button></form><form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='revise_all'><button>4. 2次修正（モデル切替を検知して自動実行）</button></form>

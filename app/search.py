@@ -2,17 +2,49 @@
 
 検索されるのはユーザーが入力した単語やキャラクター名だけ。本文（原稿）は外部に送らない。
 キー不要のソースを使う：日本語 Wiktionary / Wikipedia（MediaWiki API）と DuckDuckGo HTML。
+ピクシブ百科事典・ニコニコ大百科は、DuckDuckGo の site: 絞り込みで抜粋だけを取る
+（両サイトには直接アクセスしない・#51）。どの辞典を使うかは設定 search_sources で選ぶ。
 MOCK_LLM=1 のときは疑似結果を返す。
 """
 import html as htmllib
 import os
 import re
+from urllib.parse import urlparse
 
 import httpx
 
 MOCK = os.environ.get("MOCK_LLM", "0") == "1"
 UA = {"User-Agent": "novel-harness/0.4 (personal local research tool)"}
 TIMEOUT = 20
+
+# 調べる辞典（#51）：(ID, 設定画面の表示名)。設定 search_sources にカンマ区切りで保存し、
+# 未設定なら全部使う
+SOURCES = [
+    ("wiktionary", "日本語 Wiktionary（辞書的な意味）"),
+    ("wikipedia", "Wikipedia（一般的な事柄・作品の概要）"),
+    ("pixiv", "ピクシブ百科事典（キャラクター・ファン用語）"),
+    ("nicopedia", "ニコニコ大百科（ネットスラング・ネタ）"),
+    ("web", "Web全体（DuckDuckGo の上位の抜粋）"),
+]
+SOURCE_IDS = [sid for sid, _ in SOURCES]
+
+# 利用者の投稿による辞典：DuckDuckGo の site: 絞り込みで記事本体（/a/）の抜粋だけを使う
+SITE_DICTS = {
+    "pixiv": {"domain": "dic.pixiv.net", "label": "ピクシブ百科事典"},
+    "nicopedia": {"domain": "dic.nicovideo.jp", "label": "ニコニコ大百科"},
+}
+UGC_NOTE = "利用者の投稿による辞典の抜粋。誤りや荒らしが混ざることがあるため、鵜呑みにしないこと"
+
+
+def enabled_sources():
+    """使う辞典の ID の集合（未設定・空・不明な値だけなら全部）。"""
+    try:
+        import db
+        raw = db.get_setting("search_sources", "")
+    except Exception:
+        raw = ""
+    picked = {x.strip() for x in (raw or "").split(",") if x.strip() in SOURCE_IDS}
+    return picked or set(SOURCE_IDS)
 
 
 def _get(url, params=None):
@@ -99,55 +131,107 @@ def web_search(query, n=5):
         return []
 
 
+def site_search(query, sid, n=3):
+    """ピクシブ百科事典・ニコニコ大百科を DuckDuckGo の site: 絞り込みで検索する（#51）。
+
+    記事本体（パスが /a/ で始まるもの）だけを残し、編集履歴（/history/）などは除く
+    （荒らされた編集履歴のページが検索結果に出ることがあるため）。
+    """
+    domain = SITE_DICTS[sid]["domain"]
+    if MOCK:
+        return [{"title": f"{query}（モック・{SITE_DICTS[sid]['label']}）",
+                 "url": f"https://{domain}/a/mock",
+                 "snippet": f"（モック）{query}についての解説。"}]
+    out = []
+    for r in web_search(f"{query} site:{domain}", n=n * 3):
+        u = urlparse(r.get("url") or "")
+        if u.scheme in ("http", "https") and u.hostname == domain and u.path.startswith("/a/"):
+            out.append(r)
+        if len(out) >= n:
+            break
+    return out
+
+
+def _site_parts(query, srcs, n=3):
+    """選ばれた利用者投稿の辞典の抜粋を、出典と注意書き付きで返す。"""
+    parts = []
+    for sid in ("pixiv", "nicopedia"):
+        if sid not in srcs:
+            continue
+        hits = site_search(query, sid, n=n)
+        if hits:
+            parts.append(f"\n（出典：{SITE_DICTS[sid]['label']}／{UGC_NOTE}）")
+            for r in hits:
+                parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
+    return parts
+
+
 def lookup_word(term):
-    """単語の意味を調べ、用語メモのテキストを返す。"""
+    """単語の意味を調べ、用語メモのテキストを返す（調べる辞典は設定で選ぶ・#51）。"""
+    srcs = enabled_sources()
     parts = [f"【用語】{term}"]
     found = False
-    wk = wiktionary_extract(term)
-    if wk:
+    if "wiktionary" in srcs:
+        wk = wiktionary_extract(term)
+        if wk:
+            found = True
+            parts.append(f"\n（出典：日本語 Wiktionary）\n{wk[:3000]}")
+    if "wikipedia" in srcs:
+        wp = wikipedia_extract(term)
+        if wp:
+            found = True
+            parts.append(f"\n（出典：Wikipedia）\n{wp[:3000]}")
+        elif not found:  # 従来どおり、何も見つかっていないときだけあいまい検索する
+            titles = wikipedia_search_titles(term)
+            for t in titles[:2]:
+                wp2 = wikipedia_extract(t)
+                if wp2:
+                    found = True
+                    parts.append(f"\n（出典：Wikipedia「{t}」）\n{wp2[:2000]}")
+                    break
+    site = _site_parts(term, srcs)
+    if site:
         found = True
-        parts.append(f"\n（出典：日本語 Wiktionary）\n{wk[:3000]}")
-    wp = wikipedia_extract(term)
-    if wp:
-        found = True
-        parts.append(f"\n（出典：Wikipedia）\n{wp[:3000]}")
+        parts.extend(site)
+    if "web" in srcs:
+        web = web_search(term + " 意味 とは")
+        if web:
+            found = True
+            parts.append("\n（Web検索の抜粋）")
+            for r in web:
+                parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
     if not found:
-        titles = wikipedia_search_titles(term)
-        for t in titles[:2]:
-            wp2 = wikipedia_extract(t)
-            if wp2:
-                found = True
-                parts.append(f"\n（出典：Wikipedia「{t}」）\n{wp2[:2000]}")
-                break
-    web = web_search(term + " 意味 とは")
-    if web:
-        found = True
-        parts.append("\n（Web検索の抜粋）")
-        for r in web:
-            parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
-    if not found:
-        raise RuntimeError("検索結果が得られませんでした。NAS のインターネット接続や単語の表記を確認してください。")
+        raise RuntimeError("検索結果が得られませんでした。NAS のインターネット接続や単語の表記、"
+                           "設定画面の「Web検索で調べる辞典」を確認してください。")
     return "\n".join(parts)
 
 
 def gather_character_material(name, origin=""):
-    """キャラクター資料の素材（Web上の公開情報）を集める。"""
+    """キャラクター資料の素材（Web上の公開情報）を集める（調べる辞典は設定で選ぶ・#51）。"""
+    srcs = enabled_sources()
     label = f"{origin} {name}".strip()
     parts = [f"【調査対象】{label}"]
     found = False
-    for t in dict.fromkeys([name] + wikipedia_search_titles(label, n=4)):
-        wp = wikipedia_extract(t)
-        if wp:
-            found = True
-            parts.append(f"\n（Wikipedia「{t}」）\n{wp[:5000]}")
-            break
-    for q in (f"{label} キャラクター プロフィール", f"{label} 口癖 一人称 言い方"):
-        web = web_search(q, n=4)
-        if web:
-            found = True
-            parts.append(f"\n（Web検索：{q}）")
-            for r in web:
-                parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
+    if "wikipedia" in srcs:
+        for t in dict.fromkeys([name] + wikipedia_search_titles(label, n=4)):
+            wp = wikipedia_extract(t)
+            if wp:
+                found = True
+                parts.append(f"\n（Wikipedia「{t}」）\n{wp[:5000]}")
+                break
+    site = _site_parts(label, srcs, n=4)
+    if site:
+        found = True
+        parts.extend(site)
+    if "web" in srcs:
+        for q in (f"{label} キャラクター プロフィール", f"{label} 口癖 一人称 言い方"):
+            web = web_search(q, n=4)
+            if web:
+                found = True
+                parts.append(f"\n（Web検索：{q}）")
+                for r in web:
+                    parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
     if not found:
-        raise RuntimeError("キャラクター資料が見つかりませんでした。名前や作品名の表記を確認してください。")
+        raise RuntimeError("キャラクター資料が見つかりませんでした。名前や作品名の表記、"
+                           "設定画面の「Web検索で調べる辞典」を確認してください。")
     return "\n".join(parts)

@@ -6,6 +6,8 @@ import sqlite3
 import tempfile
 import zipfile
 import httpx
+from typing import List
+
 from fastapi import APIRouter, Form, File, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse
 from starlette.background import BackgroundTask
@@ -14,6 +16,7 @@ import llm
 import notify
 import pipeline
 import providers
+import search
 from ui.helpers import (_num_row)
 from ui.layout import (esc, page)
 from meta import APP_VERSION, DOCKERHUB_URL
@@ -38,6 +41,7 @@ DOCKERHUB_SVG = (
 EXTERNAL_IDS = ("zai", "sakura")
 CUSTOM_MODEL = "__custom__"
 SETTINGS_ERRORS = {
+    "sources": "「Web検索で調べる辞典」は1つ以上選んでください。辞典の選択は変更していません（ほかの設定は保存しました）。",
     "consent": "選んだ外部の接続先への「外部送信に同意します」にチェックが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
     "keycleared_local": "ローカルの推論サーバーの URL を変えたため、保存済みの API キーを消しました（#44）。新しい接続先のキーが要る場合は入れ直してください。",
     "keycleared_zai": "Z.ai の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
@@ -126,6 +130,19 @@ def _provider_card():
     </div>"""
 
 
+def _search_sources_html():
+    """Web検索で調べる辞典のチェック欄（#51）。未設定なら全部 ON。"""
+    on = search.enabled_sources()
+    boxes = "".join(
+        f"<label style='display:block;margin-left:1.5em'><input type='checkbox' name='search_source' "
+        f"value='{sid}' {'checked' if sid in on else ''}> {esc(label)}</label>"
+        for sid, label in search.SOURCES)
+    return ("<input type='hidden' name='search_sources_form' value='1'>"
+            "<div class='row'>Web検索で調べる辞典（チェックしたものだけ使います。"
+            "ピクシブ百科事典・ニコニコ大百科は検索結果の抜粋だけを使い、出典を付けます）"
+            f"{boxes}</div>")
+
+
 def _webhook_status():
     """Webhook URL の状態だけを返す（URL そのものは出さない・#45）。"""
     if db.get_setting("chat_webhook_url", ""):
@@ -212,6 +229,7 @@ def settings_form(err: str = ""):
     {_num_row('Temperature', 'temperature', pipeline.temperature())}
     {_num_row('思考予算 reasoning_budget_tokens（0＝サーバー任せ）', 'reasoning_budget_tokens', llm.reasoning_budget(), 'thinking の上限の目安です。ジョブ表示のメーター（budget）にも使います')}
     <div class='row'><label><input type='checkbox' name='web_search_enabled' value='1' {'checked' if db.get_setting('web_search_enabled', '1') != '0' else ''}> Web検索を有効にする（用語・キャラクター検索。外部へ送るのは検索語のみ）</label></div>
+    {_search_sources_html()}
     <div class='row'><label><input type='checkbox' name='show_fanfic_button' value='1' {'checked' if db.get_setting('show_fanfic_button', '1') != '0' else ''}> 二次創作ボタンを表示する</label></div>
     <button>保存</button>
     <div id='tokenOver' style='color:#e5484d;font-weight:bold;margin-top:.5em'></div>
@@ -330,6 +348,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   llm_provider: str = Form(""),
                   zai_consent: str = Form(""), sakura_consent: str = Form(""),
                   chat_webhook_clear: str = Form(""),
+                  search_sources_form: str = Form(""),
+                  search_source: List[str] = Form([]),
                   zai_base_url: str = Form(""), zai_api_key: str = Form(""),
                   zai_model: str = Form(""), zai_model_custom: str = Form(""),
                   zai_revise_model: str = Form(""), zai_revise_model_custom: str = Form(""),
@@ -361,6 +381,13 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     elif chat_webhook_clear == "1":
         db.set_setting("chat_webhook_url", "")
     db.set_setting("web_search_enabled", "1" if web_search_enabled == "1" else "0")
+    # #51：調べる辞典。欄の無い旧い画面からの送信では変えない。全部 OFF は保存しない
+    if search_sources_form == "1":
+        picked = [sid for sid in search.SOURCE_IDS if sid in (search_source or [])]
+        if picked:
+            db.set_setting("search_sources", ",".join(picked))
+        else:
+            errs.append("sources")
     db.set_setting("show_fanfic_button", "1" if show_fanfic_button == "1" else "0")
     db.set_setting("design_no_truncate", "1" if design_no_truncate == "1" else "0")
     db.set_setting("loop_detect", "1" if loop_detect == "1" else "0")

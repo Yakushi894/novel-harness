@@ -149,6 +149,7 @@ def init_db():
     with _lock, contextlib.closing(connect()) as c:
         c.executescript(SCHEMA)
         ver = c.execute("PRAGMA user_version").fetchone()[0]
+        fresh = ver == 0  # 版0＝作ったばかりの DB（または版管理より前の旧 DB。作品の有無で見分ける）
         DB_VERSION = ver
         SCHEMA_TOO_NEW = ver > SCHEMA_VERSION
         if SCHEMA_TOO_NEW:
@@ -171,6 +172,25 @@ def init_db():
             c.commit()
             ver = target
         DB_VERSION = ver
+        if fresh:
+            _default_web_search_off(c)
+
+
+def _default_web_search_off(c):
+    """新しい環境だけ、Web検索の既定を OFF にする（#39：LAN 完結の運用を既定にする）。
+
+    init_db が作ったばかりの DB（版0から移行し、作品が無い）に限って
+    web_search_enabled=0 を書く。既存の環境（版1以上、または作品がある旧 DB）には
+    何も書かないので、未設定ならコード側の既定（ON）のまま、今の動作が保たれる。
+    旧い版のバックアップを復元した場合も、版1以上か作品があるので同じく ON のまま。
+    すでに値があれば触らない。スキーマの版は上げない（表の形は変えないため）。
+    """
+    if c.execute("SELECT 1 FROM settings WHERE key='web_search_enabled'").fetchone():
+        return
+    if c.execute("SELECT 1 FROM works LIMIT 1").fetchone() is not None:
+        return
+    c.execute("INSERT INTO settings(key, value) VALUES('web_search_enabled', '0')")
+    c.commit()
 
 
 def q(sql: str, args=()):

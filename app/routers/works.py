@@ -24,6 +24,17 @@ def setup_banner() -> str:
             "コンテナの環境変数を触る必要はありません。</p></div>")
 
 
+def _web_search_note():
+    """新規ワークスペースの作成欄に出す Web検索の状態（#39：外部へ送るものを明示する）。"""
+    if db.get_setting("web_search_enabled", "1") == "0":
+        return ("<div class='row' style='color:#8b93a1'>Web検索（用語・キャラクターの意味調べ）は "
+                "<b>OFF</b> です。設定画面で ON にできます（ON にすると、用語やキャラクター名などの"
+                "検索語だけが外部の検索サイト・辞典に送られます。原稿本文は送りません）。</div>")
+    return ("<div class='row' style='color:#8b93a1'>Web検索（用語・キャラクターの意味調べ）は "
+            "<b>ON</b> です。用語やキャラクター名などの検索語だけが外部の検索サイト・辞典に送られます"
+            "（原稿本文は送りません）。設定画面で OFF にできます。</div>")
+
+
 @router.get("/")
 def index():
     works = db.q("SELECT * FROM works ORDER BY id DESC")
@@ -49,6 +60,7 @@ def index():
     <label><input type='radio' name='mode' value='single'> 単章モード（1章完結・指示を出しながら対話的に詰める）</label></div>
     <div class='row'><label><input type='checkbox' name='continuation' value='1'> 続きを書く（長編向け）</label></div>
     <div class='row' style='color:#c0392b;font-weight:700'>※「続きを書く」の場合、読み込んだ文書は「第0章」として読み込まれます。新しい本文の生成は第1章から始まります。</div>
+    """ + _web_search_note() + """
     <button>作成</button></form></div>"""
     steps = "<p class='steps'>工程：" + " ⇒ ".join(FLOW_STEPS) + "</p>"
     return page("小説ハーネス", setup_banner() + steps + items + form + DROP_SCRIPT_INDEX)
@@ -152,7 +164,7 @@ def work_detail(work_id: int):
             "<input type='hidden' name='mode' value='word'>"
             "<div class='row'>単語・新語・造語<input type='text' name='term' required></div>"
             "<button>意味を検索して用語メモを作成</button></form>"
-            "<p>モデルが知らない単語の意味を日本語 Wiktionary / Wikipedia / Web から調べ、用語メモとして生成に反映します。"
+            "<p>モデルが知らない単語の意味を、設定画面で選んだ辞典（Wiktionary・Wikipedia・ピクシブ百科事典・ニコニコ大百科・Web）から調べ、用語メモとして生成に反映します。"
             "外部へ送るのは検索語だけで、原稿本文は送りません。</p>"
             f"<form method='post' action='/works/{w['id']}/jobs'>"
             "<input type='hidden' name='kind' value='term_check'>"
