@@ -14,7 +14,17 @@ def webhook_url() -> str:
         return ENV_WEBHOOK
 
 
+def _provider_suffix() -> str:
+    """外部の接続先を使っている間は通知に接続先名を添える（#41 PR ②）。"""
+    try:
+        import providers
+        return providers.notice_suffix()
+    except Exception:
+        return ""
+
+
 def notify(text: str) -> None:
+    text = text + _provider_suffix()
     webhook = webhook_url()
     if not webhook:
         print(f"[notify:disabled] {text}", flush=True)

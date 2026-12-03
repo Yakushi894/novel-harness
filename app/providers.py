@@ -1,9 +1,14 @@
 """推論の接続先（プロバイダ）とモデルのカタログ（#41）。
 
-PR ①（接続先の抽象化）の時点では、実際に使う接続先はローカル（XeStrata）
-だけで、外部（Z.ai・さくらの AI Engine）はまだ選べない。外部の定義は
-PR ② 以降で送受信（llm._transport_external）と設定画面をつなぐための
-土台として置いている。
+PR ② から外部（Z.ai・さくらの AI Engine）を設定 `llm_provider` で選べる。
+既定はローカル（XeStrata）のまま。外部は、設定画面で外部送信への同意を
+保存したときだけ有効になる（同意の無い外部指定はローカル扱い）。
+
+設定キー（外部のみ。ローカルは従来の strata_base_url／strata_api_key を流用）：
+- prov:<id>:base_url／api_key／model／revise_model（2次修正用モデル。空なら model）
+- prov:<id>:consent（"1"＝外部送信に同意済み）
+- prov:zai:thinking（"0"＝切替可能なモデルで思考を止める。既定は止めない）
+- prov:sakura:plan（"free"＝無償プラン／"paid"＝従量課金。既定は安全側の paid）
 
 数値の出典（2026-12-02 時点）：
 - URL・思考の返し方・出力上限：#41 の Phase 0（実キーでの確認、Muse）
@@ -35,7 +40,7 @@ PROVIDERS = {
         "models_path": None,
         "slots_path": None,
         "error_style": "zai",  # 429 等の本文に業務コード（error.code）を持つ
-        "selectable": False,   # PR ② で True にする
+        "selectable": True,
     },
     "sakura": {
         "label": "さくらの AI Engine",
@@ -45,7 +50,7 @@ PROVIDERS = {
         "models_path": "/models",  # 接続テストに使える（無償枠を消費しない）
         "slots_path": None,
         "error_style": "openai",
-        "selectable": False,   # PR ② で True にする
+        "selectable": True,
     },
 }
 
@@ -78,13 +83,44 @@ MODELS = {
 }
 
 
-def active_provider_id():
-    """いま使う接続先の ID。
+def _setting(key, default=""):
+    try:
+        import db
+        return db.get_setting(key, default)
+    except Exception:
+        return default
 
-    PR ① ではローカル固定（外部はまだ選べない）。PR ② で設定 `llm_provider`
-    （既定 local）を読み、選べる接続先（selectable）に限って返すようにする。
+
+def pkey(pid, name):
+    """接続先ごとの設定キー（prov:<id>:<name>）。"""
+    return f"prov:{pid}:{name}"
+
+
+def is_external(pid):
+    return bool(PROVIDERS.get(pid, {}).get("external"))
+
+
+def has_consent(pid):
+    return _setting(pkey(pid, "consent")) == "1"
+
+
+def active_provider_id():
+    """いま使う接続先の ID（設定 `llm_provider`、既定 local）。
+
+    未知の ID・選べない接続先・外部送信への同意が無い外部は、いずれも
+    ローカル扱いにする（同意なしに外部へ送らないための最後の関所）。
     """
-    return "local"
+    pid = _setting("llm_provider", "local") or "local"
+    spec = PROVIDERS.get(pid)
+    if not spec or not spec.get("selectable"):
+        return "local"
+    if spec.get("external") and not has_consent(pid):
+        return "local"
+    return pid
+
+
+def external_active():
+    return is_external(active_provider_id())
 
 
 def provider_spec(pid=None):
@@ -103,3 +139,109 @@ def find_model(pid, model_id):
         if m["id"] == model_id:
             return m
     return None
+
+
+def base_url(pid):
+    """外部の接続先 URL（設定が空なら定義の既定値）。ローカルは llm.base_url() を使う。"""
+    return (_setting(pkey(pid, "base_url")) or PROVIDERS[pid].get("base_url") or "").rstrip("/")
+
+
+def api_key(pid):
+    return _setting(pkey(pid, "api_key"))
+
+
+def default_model(pid):
+    """未設定時のモデル：カタログの先頭の無料モデル（無ければ先頭）。"""
+    models = MODELS.get(pid, [])
+    for m in models:
+        if is_free(pid, m["id"]):
+            return m["id"]
+    return models[0]["id"] if models else ""
+
+
+def model(pid):
+    return _setting(pkey(pid, "model")) or default_model(pid)
+
+
+def revise_model(pid):
+    """2次修正用モデル（空なら通常のモデルと同じ）。"""
+    return _setting(pkey(pid, "revise_model")) or model(pid)
+
+
+def sakura_plan():
+    return "free" if _setting(pkey("sakura", "plan")) == "free" else "paid"
+
+
+def is_free(pid, model_id):
+    """料金表（またはプラン）で無料と確かめられたモデルか（仕様36）。
+
+    zai はカタログの free だけ。さくらは無償プランかつ無償枠の対象モデル。
+    カタログに無い（手入力の）モデルは常に「課金の可能性あり」で False。
+    """
+    if pid == "local":
+        return True
+    m = find_model(pid, model_id)
+    if not m:
+        return False
+    if pid == "sakura":
+        return sakura_plan() == "free" and bool(m.get("quota"))
+    return bool(m.get("free"))
+
+
+def model_label(pid, model_id):
+    """設定画面・帯に出すモデル名（無料なら「（無料）」を併記）。"""
+    m = find_model(pid, model_id)
+    name = m["label"] if m else model_id
+    return name + ("（無料）" if is_free(pid, model_id) else "")
+
+
+def thinking_disabled(pid, model_id):
+    """思考を止めて送るか（仕様35）。切替可能なモデルで、設定が OFF のときだけ。"""
+    m = find_model(pid, model_id)
+    return bool(m and m.get("thinking") == "switchable"
+                and _setting(pkey(pid, "thinking"), "1") == "0")
+
+
+# 入力見積もり（変更D）：1.0字／トークン（安全側）＋余白1,024
+INPUT_MARGIN_TOKENS = 1024
+
+
+class InputTooLongError(RuntimeError):
+    """入力がモデルの文脈長に入りきらない（切り詰めずに失敗させる・オーナー判断4）。"""
+
+
+def cap_max_tokens(pid, model_id, allocated, input_chars):
+    """外部の max_tokens を min(配分値, max_out, ctx − 入力見積もり) で頭打ちにする。
+
+    入力は切り詰めない。入力見積もりだけで文脈長を使い切る場合は
+    InputTooLongError を投げる。カタログに無いモデルは配分値のまま。
+    """
+    caps = [int(allocated)]
+    m = find_model(pid, model_id)
+    if m and m.get("max_out"):
+        caps.append(int(m["max_out"]))
+    if m and m.get("ctx"):
+        room = int(m["ctx"]) - int(input_chars) - INPUT_MARGIN_TOKENS
+        if room < 1:
+            raise InputTooLongError(
+                f"入力が長すぎるため送信しませんでした（{m['label']} の文脈長 "
+                f"{m['ctx']:,} トークンに対し、入力の見積もりが約 {int(input_chars):,} トークン"
+                f"＋余白 {INPUT_MARGIN_TOKENS:,}）。入力は切り詰めません")
+        caps.append(room)
+    return max(1, min(caps))
+
+
+def banner_text():
+    """外部送信中の帯の文言。ローカルなら空。"""
+    pid = active_provider_id()
+    if not is_external(pid):
+        return ""
+    return f"外部送信中：{PROVIDERS[pid]['label']}（{model_label(pid, model(pid))}）"
+
+
+def notice_suffix():
+    """お知らせ・Chat 通知に添える接続先名。ローカルなら空（従来の文面のまま）。"""
+    pid = active_provider_id()
+    if not is_external(pid):
+        return ""
+    return f"［接続先：{PROVIDERS[pid]['label']}／{model(pid)}］"

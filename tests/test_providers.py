@@ -8,12 +8,12 @@ import llm
 import providers
 
 
-def test_active_provider_is_local_in_pr1():
-    # PR ① では外部はまだ選べない（ローカル固定）
+def test_active_provider_defaults_to_local():
+    # 既定はローカル（PR ② で外部が選べるようになっても、設定が無ければローカル）。
+    # PR ① の時点では selectable=False も確かめていたが、PR ② で外部を選べるように
+    # したため外した（外部の選択・同意の関所は test_external_provider.py で確かめる）
     assert providers.active_provider_id() == "local"
     assert providers.provider_spec()["external"] is False
-    for pid in ("zai", "sakura"):
-        assert providers.PROVIDERS[pid]["selectable"] is False
 
 
 def test_local_urls_match_legacy(monkeypatch):
