@@ -4,14 +4,14 @@
 人間向けの使い方は `README.md`、設計と版ごとの変更履歴は `DESIGN.md`（版ごとに節を追加していく）を見てください。
 この文書には「どう作るか・どう検証するか・どうリリースするか」の手順と、踏みやすい地雷を集約します。
 
-最終更新：2026-12-03（v2.10 時点）
+最終更新：2026-12-03（v3.0 時点）
 
 ---
 
 ## 1. プロジェクト概要
 
 - 目的：小説の長編生成を全ローカルで回すための司令塔コンテナ。
-- 構成：Synology NAS 上の Docker コンテナ（このリポジトリ）が常時稼働し、LAN 内の推論 PC（Intel Arc Pro B60）で動く **XeStrata**（Qwen3.8-Flash-Next）を HTTP API で呼ぶ。外部 API は使わない（BAN リスク回避のため全ローカル完結）。
+- 構成：Synology NAS 上の Docker コンテナ（このリポジトリ）が常時稼働し、LAN 内の推論 PC（Intel Arc Pro B60）で動く **XeStrata**（Qwen3.8-Flash-Next）を HTTP API で呼ぶ。既定は全ローカル完結（BAN リスク回避）。v3.0 から、設定で同意した場合に限り外部 API（Z.ai／さくらの AI Engine）も選べる（#41）。
 - 本番は DS1621、ビルドと検証は DediRock VPS 上の Virtual DSM（vDSM）で行い、Docker Hub 経由で本番へ配る。
 - 工程フロー（固定・直線）：
   1. 素材・設定の入力（続き作品の場合はアップロード文書が「第0章」になる）
@@ -35,7 +35,8 @@
 | `app/routers/works.py` / `chapters.py` | 作品・章のエンドポイント（#16 段階5） |
 | `app/routers/downloads.py` / `settings.py` / `glossary.py` / `artifacts.py` / `live.py` | 書き出し・設定とバックアップ／用語集・成果物・逐次表示 JSON のエンドポイント（#16 段階4） |
 | `app/pipeline.py` | 生成パイプライン本体。ジョブハンドラ、状態チェーン、成果物の保存、お知らせ、ワーカー、ジョブ投入（enqueue） |
-| `app/llm.py` | XeStrata へのクライアント。ストリーミング、ループ検出、/slots 取得、トークン実測 |
+| `app/llm.py` | 推論サーバーへのクライアント。ストリーミング、ループ検出、/slots 取得、トークン実測。外部向けは `_transport_external`（ストリーミングのみ・業務コードでエラー分類） |
+| `app/providers.py` | 接続先とモデルのカタログ（#41）。有効な接続先の判定（同意が無い外部はローカル扱い）、出力上限の頭打ち、帯・通知の文言 |
 | `app/prompts.py` | プロンプト定義一式 |
 | `app/db.py` | SQLite アクセス層（works / chapters / jobs / artifacts / notices / settings） |
 | `php/index.php` | 任意の「本の形」ビューア（Web Station 用）。本番の標準運用ではない（後述） |
@@ -83,7 +84,7 @@ DB_PATH=<data_dir>/harness.db WORKS_DIR=<works_dir> MOCK_LLM=1 \
 - テストは `MOCK_LLM=1` ＋一時ディレクトリの DB / works で独立して走る（本番データには触れない）。土台は `tests/conftest.py`（env の差し替えは app モジュールの import 前に行う。`DB_PATH` 等は import 時に読まれるため）。
 - スモークテスト（`tests/test_smoke.py`）は TestClient の起動でワーカーも立ち上がるため、ファイル名順で最後に実行される前提。他の単体テストはワーカー不在を前提に書くこと。
 - 新しい不具合を直したら、再発防止のテストを `tests/` に追加するのが望ましい。
-- 現在 **159 件**（v2.10 時点）。主な追加分：test_job_status（#22）／test_path_guard（#26）／test_glossary_filename（#27）／test_input_validation（#25）／test_host_allowlist（#28）／パーサー文面保存とリトライ分類（v2.8、PR #36）／復元の書き戻し失敗（v2.9、#37）／test_providers（v2.10、#41 PR ①）。
+- 現在 **192 件**（v3.0 時点）。主な追加分：test_job_status（#22）／test_path_guard（#26）／test_glossary_filename（#27）／test_input_validation（#25）／test_host_allowlist（#28）／パーサー文面保存とリトライ分類（v2.8、PR #36）／復元の書き戻し失敗（v2.9、#37）／test_providers（v2.10、#41 PR ①）／test_external_provider・test_external_settings（v3.0、#41 PR ②）。
 
 ### 3.4 検証の原則
 
@@ -149,7 +150,7 @@ git -c core.sshCommand='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o Strict
 
 ### 4.4 本番（DS1621）について
 
-- 本番へはこちらから直接触らない。Hub に push されたイメージを **ユーザーが DS1621 側で引き直して適用する**。本番の適用バージョンは遅れることがある（例：2026-12-03 時点で本番は v1.73 のまま、最新は v2.10）。
+- 本番へはこちらから直接触らない。Hub に push されたイメージを **ユーザーが DS1621 側で引き直して適用する**。本番の適用バージョンは遅れることがある（例：2026-12-03 時点で本番は v1.73 のまま、最新は v3.0）。
 - 本番の XeStrata 接続先は `http://192.168.10.24:8095`（**末尾に `/v1` は付けない**）。
 
 ### 4.5 リリース前チェックリスト（#8 で追加）
