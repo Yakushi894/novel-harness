@@ -6,60 +6,56 @@ Prebuilt image (Docker Hub): https://hub.docker.com/r/yuichi894/novel-harness
 
 ## Overview
 
-A controller container that runs novel generation **entirely on your local network** by default. It lives on a Synology NAS and drives an inference PC (XeStrata / Strata) over its OpenAI-compatible API, from per-chapter generation to revision and combined output. No manuscript text is sent to an external service, so there is no ban risk (external API providers can optionally be selected in Settings).
+A controller container for novel generation. It lives on a Synology NAS and drives an inference PC (XeStrata / Strata) on your LAN over its OpenAI-compatible API, from per-chapter generation to revision and combined output. **By default everything stays on your local network** and no manuscript text is sent out. External API providers (Z.ai, Sakura AI Engine) can optionally be selected in Settings (see "External API providers").
 
 **It runs straight from the Synology Container Manager GUI:** start the image, then enter the server's address in the settings page. No terminal required.
 
 ### Workspaces and pipeline
 
-Workspaces are **per story**: one workspace per story/document; a new story gets its own workspace. Each workspace follows a fixed pipeline:
+Workspaces are **per story**. Each workspace follows a fixed pipeline:
 
-1. **Load source**: Enter the concept and settings, or upload an existing text file (e.g. .txt) as source material for a continuation. Uploaded documents can be run through **initial document analysis**: the model extracts a foundation brief (premise, characters, plot so far, style and viewpoint, open threads) that is then included in every later generation step.
-2. **Next-chapter content**: Generate all chapter outlines in one pass, then edit and approve them in the Web UI. An "expand chapters" step then chains a detailed plan per chapter; after body generation the plan's states sync to the actual text. Extra instructions regenerate that chapter onward.
-3. **First pass (draft)**: Before writing each chapter, a *prompt-design layer* produces a chapter-specific instruction sheet, and the chapter is written from it. Each finished chapter is summarized for the next chapter's context (summary chaining).
-4. **Second pass (revision)**: Once all chapters exist, the container posts "please switch the model" to Synology Chat. When the model on the inference server changes, the container detects it via `/v1/models` and starts the revision automatically. **The wait has no timeout** — if the notification is missed overnight, drafts stay put and work resumes at the switch.
-   - The second pass is a **proofreading** pass: it must not change the meaning, content, or plot. It only fixes particles and grammar, typos, unnatural Japanese, and stray Chinese/English (converted to Japanese) — except a foreign character's own lines.
-   - **Thread mode (no switching)** is also available per work: with the model chosen at the start, each chapter runs in its own thread (independent context) from draft to finishing revision. Each thread receives the uploaded TXT and the chapter outlines only, keeping the context short.
-   - **Single-chapter mode**: for one-chapter works; an "instructions (TXT attachable) → output" form on the work page (one submit runs outline through generation).
-5. **PHP / TXT output**: A small PHP page (Synology Web Station) concatenates the final chapters for on-screen reading and .txt download.
+1. **Load source**: Enter the concept and settings, or upload an existing text file as source material. **Initial document analysis** extracts a foundation brief (premise, characters, plot so far, style, open threads) used in every later step.
+2. **Next-chapter content**: Generate all chapter outlines in one pass, then edit and approve them. "Expand chapters" chains a detailed plan per chapter; after body generation the plan syncs to the actual text.
+3. **First pass (draft)**: A *prompt-design layer* writes a chapter-specific instruction sheet, and the chapter is written from it. Each chapter is summarized for the next chapter's context (summary chaining).
+4. **Second pass (revision)**: Once all chapters exist, the container posts "please switch the model" to Synology Chat, detects the switch via `/v1/models`, and starts the revision automatically (**no timeout**; reminders are sent). With an external provider there is no switch to wait for; the per-provider "revision model" is used instead.
+   - The revision is **proofreading**: meaning, content and plot stay; only grammar, typos, unnatural Japanese and stray Chinese/English are fixed (a foreign character's own lines are kept).
+   - **Thread mode** (no switching): each chapter runs in its own thread (independent context) from draft to finish.
+   - **Single-chapter mode**: an "instructions (TXT attachable) → output" form for one-chapter works.
+5. **PHP / TXT output**: A small PHP page (Web Station) concatenates the final chapters for reading and .txt download.
 
-### The model follows the remote API
+### Features
 
-Model names are not pinned: every request uses whatever model the server is currently serving. The second pass starts when the loaded model *changes* from the one used for the first pass (an optional hint substring can be configured instead).
+- **The model follows the remote API**: model names are not pinned; every request uses whatever model the server is serving.
+- **UI**: the sidebar lists workspaces and chapters. While a job runs, the work page updates asynchronously with elapsed time and token usage. Generation runs in the container's worker, so it continues after you close the browser; chapter pages stream the body and Think live.
+- **Minimum chapter length** (5,000–50,000 characters): drafts are continued until they reach it, otherwise the job errors. Context Window 64k–512k (body and revision use 80% of it as the output cap).
+- **Loop and failure detection**: repeating body/Think output stops reception and leaves an incident log. An empty body is never saved as a finished chapter, and chapters interrupted by an error or a stop return to a re-runnable state.
+- **Chapter pages and state chain**: outline → body → Think → state → revision notes. Regeneration from revision notes is two-step (review a revised outline, then rebuild the body). Each chapter takes a start state and hands its end state to the next.
 
-### GUI (AnythingLLM-style layout)
+### External API providers (Z.ai, Sakura AI Engine)
 
-A left sidebar always lists the workspaces and the chapters of the open workspace; the main area runs the pipeline. Chapters can also be deleted from the sidebar (✕). While a job runs, the work page updates asynchronously and shows elapsed time and token usage. A per-work minimum chapter length (5,000–50,000 characters) can be set; drafts are continued until they reach it, otherwise the job errors. The Context Window can be set to 64k / 128k / 256k / 512k. Body generation and revision use 80% of the Context Window as their output cap.
-
-### Loop detection
-
-If the body or Think output starts repeating while generating, reception stops immediately and the job fails. The looping text is not saved as the body; an incident log with details and a tail excerpt is kept in the artifacts and on the chapter page.
-
-### Live streaming view and sidebar status
-
-Generation runs in the container's worker, so inference and loop detection continue even if you close the browser. While a chapter generates, its page streams the body and Think in progress (Think is collapsible). The sidebar shows context fill, GPU speeds (where reported), and the generating chapter with its counts; pages update asynchronously without a full reload. The initial analysis, the state chain and the body are collapsible, and the draft and the revision are shown in separate frames.
-
-Each chapter also has its own **chapter page** (outline → generated text → **Think** (the model's reasoning) → state → revision notes). An outline can be regenerated per chapter. Regeneration from **revision notes** is two-step: draft a revised outline from the notes (review/edit it), then regenerate the body with a rebuilt instruction sheet. A **state chain** keeps the story state explicit: each chapter takes its start state as input and outputs its end state for the next.
+- **When an external provider is selected, prompts including your settings, sources and manuscript text are sent to that provider.** It takes effect only after you tick that provider's own consent checkbox and save. While active, every page shows an "external transmission: <provider> (<model>)" banner, and notices and Chat notifications name the provider.
+- Models are picked from a list. Only models verified as free on the price list are marked "(free)" (Z.ai: GLM-4.7-Flash and GLM-4.5-Flash); paid models show their prices. For Sakura, free use depends on your contract plan (free / pay-as-you-go).
+- A connection test is available in Settings (Z.ai: one short message to a free model; Sakura: model list).
+- The output cap is limited automatically to the model's maximum and context length. Input that doesn't fit fails instead of being truncated.
+- Changing a provider's URL clears its saved API key (enter it again).
 
 ### Web search and derivative-work mode
 
-- **Term lookup**: enter a word and the harness checks Japanese Wiktionary / Wikipedia / the web, saves a "term memo", and includes it in later generation.
-- **Term check (automatic)**: before outline and draft generation, the model itself flags words it doesn't know; terms missing from the glossary DB are looked up and added.
-- **Glossary DB**: learned meanings are stored in a separate dictionary. **They survive workspace deletion** and are reused by other stories.
-- **Derivative-work (fanfiction) mode**: a per-work ON/OFF toggle (can be hidden in Settings; shown by default). When ON, the AI is told the work is derivative. When OFF, it judges from the text alone.
-- **Character profile search** (when derivative mode is ON): gathers public material for a character and summarizes a profile (pronouns, speech endings, catchphrases, mannerisms) for use in generation.
+- **Term lookup**: looks up a word and saves a "term memo" used in later generation. Choose the dictionaries in Settings: Japanese Wiktionary / Wikipedia / Pixiv Encyclopedia / Niconico Pedia / the web (Pixiv and Niconico are used only as search-result excerpts, with the source noted).
+- **Term check (automatic)**: the model flags words in your settings, request and sources that need looking up (slang, abbreviations, real proper nouns, technical terms); missing ones are searched and added to the glossary DB. Character names and invented words are skipped. It runs before outline and draft generation only when that text has changed (per-run limit in Settings, default 5).
+- **Glossary DB**: learned meanings **survive workspace deletion** and are reused by other stories.
+- **Derivative-work mode**: a per-work ON/OFF. When ON, a character profile (pronouns, speech endings, catchphrases) can be built from public material and used in generation.
 
-Only the search terms (words and character names) leave the NAS; **manuscript text is never sent out**. Web search can be disabled entirely in Settings.
+Web search sends only the search terms (words and character names), never manuscript text. **Web search starts OFF in a new installation** (turn it on in Settings; existing installations keep their setting).
 
-### Settings page (AnythingLLM-style)
+### Settings page
 
 Editable in the Web UI, applied immediately (no restart):
 
-- Inference provider: Local (XeStrata URL and API key; leave the key empty if your LAN setup doesn't need one), Z.ai, or Sakura AI Engine. External providers take effect only with an explicit consent checkbox, and an "external transmission" banner is shown on every page while one is active. Models are picked from a list, with free models marked. API keys are excluded from backups
-- **Model Context Window** (live re-allocation of every Max Tokens, with a red warning above 90% of the window)
-- **Context Window (for the second pass)**: a separate budget for the revision pass on a different model (default 512k). The revision always uses 80% of the applicable window (same model: regular window)
-- **Max Tokens** per stage (chapter outlines / analysis & instruction sheet / body / summary / revision)
-- Temperature, revision-model hint, Synology Chat webhook URL
+- Provider (Local: XeStrata URL and API key, empty if your LAN doesn't need one / Z.ai / Sakura), external consent, models, revision model, connection test
+- **Context Window** (live re-allocation of every Max Tokens, red warning above 90%) and a separate revision window, **Max Tokens** per stage, Temperature
+- Retry count and wait for connection drops, web search and dictionaries, term-check limit
+- Synology Chat webhook URL (like API keys, not shown again after saving)
 
 The UI token is optional on a LAN (no authentication while `UI_TOKEN` is empty). State-changing requests have a CSRF Origin check; behind a proxy, allow extra origins via `UI_ALLOWED_ORIGINS`. With an empty `UI_TOKEN`, other hostnames are rejected as a DNS-rebinding guard; allow MagicDNS or custom domains via `UI_ALLOWED_HOSTS`.
 
@@ -67,25 +63,24 @@ The UI token is optional on a LAN (no authentication while `UI_TOKEN` is empty).
 
 ### 1. Deploying to Synology DSM (Container Manager)
 
-The procedure is identical on a physical DSM and on Virtual DSM (vDSM). The only prerequisite is that **Container Manager** is installed from Package Center.
+Identical on a physical DSM and on Virtual DSM. Install **Container Manager** from Package Center first.
 
 #### Option A: GUI only (recommended)
 
-1. In File Station, create two folders: `/volume1/docker/novel-harness/data` and `/volume1/docker/novel-harness/works`.
-2. Log in to DSM and open **Container Manager**.
-3. In "Registry", search for and download `yuichi894/novel-harness` (tag `latest`).
-4. Create a container from the image:
-   - Port settings: local port `18080` → container port `8080`
-   - Volume settings: folder `/volume1/docker/novel-harness/data` → `/data`, folder `/volume1/docker/novel-harness/works` → `/works`
+1. In File Station, create `/volume1/docker/novel-harness/data` and `/volume1/docker/novel-harness/works`.
+2. In **Container Manager** → "Registry", download `yuichi894/novel-harness` (tag `latest`).
+3. Create a container from the image:
+   - Port: local `18080` → container `8080`
+   - Volumes: `/volume1/docker/novel-harness/data` → `/data`, `/volume1/docker/novel-harness/works` → `/works`
    - Enable the restart policy
-5. Run the container and open `http://<NAS address>:18080/` in a browser.
-6. On first run the page shows a first-time setup notice; open the **Settings** page and enter the inference server URL (e.g. `http://192.168.1.10:8080`).
+4. Run it and open `http://<NAS address>:18080/`.
+5. On first run, open **Settings** and enter the inference server URL (e.g. `http://192.168.1.10:8080`).
 
-No environment variables are required (they exist only as optional initial values for advanced users; see `.env.example`). The UI token is also unnecessary on a LAN-only setup.
+No environment variables are required (optional initial values for advanced users; see `.env.example`).
 
 #### Option B: Project (compose)
 
-Creating a project with the bundled `docker-compose.yml` gives the same result:
+A project with the bundled `docker-compose.yml` gives the same result:
 
 ```yaml
 services:
@@ -100,39 +95,35 @@ services:
       - /volume1/docker/novel-harness/works:/works
 ```
 
-#### Updating to a new version
+#### Updating and backups
 
-1. In "Registry", download `yuichi894/novel-harness:latest` again (the image is replaced with the new one).
-2. GUI containers: stop the container → "Reset" (recreate from image) → run. Projects: "Build" → "Run".
-3. Your data (works, settings, glossary DB) lives entirely on the volumes (/data and /works), so rebuilding the container never deletes it.
+1. In "Registry", download `yuichi894/novel-harness:latest` again.
+2. GUI containers: stop → "Reset" → run. Projects: "Build" → "Run".
+3. Your data (works, settings, glossary DB) lives on the volumes (/data and /works), so rebuilding never deletes it.
 
-You can also **download / restore a full backup (zip)** at the bottom of the Settings page.
+At the bottom of Settings you can **download / restore a full backup (zip)**. API keys and the webhook URL are not included; a restore keeps your current values, but an API key is kept only if the provider URL is unchanged. Provider selection and external consent stay as they were before the restore. Taking a backup temporarily needs free space about the size of the database.
 
 ### 2. Create a work and generate
 
-1. Create a workspace on the top page (title, concept, settings, chapter count; a source TXT can be attached at creation or dragged & dropped).
-2. Optionally upload a source text file.
-3. Click "2. Next-chapter content (chapter outlines)", then edit and save (approve) each outline. Optionally run "2.5 Expand chapters" for detailed plans.
-4. Click "3. First pass" — instruction sheet, body, and summary are produced per chapter automatically.
-5. Click "4. Second pass" — when the Synology Chat notification arrives, switch the model on the inference PC. Revision starts automatically once detected.
-6. When done, download the combined text from the PHP page (or the work page).
+1. Create a workspace on the top page (title, concept, settings, chapter count; a source TXT can be dragged & dropped).
+2. "2. Next-chapter content (chapter outlines)" → edit and save (approve). Optionally "2.5 Expand chapters".
+3. "3. First pass" → instruction sheet, body and summary per chapter.
+4. "4. Second pass" → when the Chat notification arrives, switch the model on the inference PC (not needed with an external provider).
+5. Download the combined text from the PHP page or the work page.
 
 ### 3. Deploying the PHP output page
 
-Place `php/index.php` on a Web Station site and adjust `WORKS_ROOT` at the top to the real path of the works folder. Works with final chapters are listed, and the combined text can be downloaded as .txt from the page.
-
-The output page is a formatted reading page (serif type, table of contents, horizontal/vertical writing toggle). When the PHP page is updated, replace this file on the Web Station.
+Place `php/index.php` on a Web Station site and set `WORKS_ROOT` at the top to the works folder path. Works with final chapters are listed for reading (serif type, table of contents, vertical/horizontal toggle) and .txt download. Replace this file when the PHP page is updated.
 
 ## Layout
 
-- `app/` — the FastAPI application (pipeline state machine, generation driver, prompt-design layer, settings UI, Synology Chat notifications, model-switch detection)
-- `docker-compose.yml` — production (uses the Docker Hub image, no environment variables needed)
-- `docker-compose.dev.yml` — development/testing (builds from source)
+- `app/` — the FastAPI application (pipeline, generation, prompt-design layer, settings UI, Chat notifications, model-switch detection, external providers)
+- `docker-compose.yml` — production (Docker Hub image) / `docker-compose.dev.yml` — development (builds from source)
 - `php/index.php` — combined-output page for Web Station
 - State is stored in SQLite (`/data`) and per-work folders (`/works`)
 
 ## Notes
 
-- Strata-family servers have **no model-switching API** (only `POST /load` / `POST /unload`). The revision pass is therefore "notify + manual switch + automatic detection" by design.
-- Thinking tokens count toward the output cap (see the token policy in the GUI section).
+- Strata-family servers have **no model-switching API** (only load/unload), so the local revision pass is "notify + manual switch + automatic detection" by design.
+- Thinking tokens count toward the output cap.
 - The UI is for LAN / Tailscale access only. Do not expose it to the internet.
