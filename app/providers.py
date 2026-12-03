@@ -332,3 +332,105 @@ def notice_suffix():
     if not is_external(pid):
         return ""
     return f"［接続先：{PROVIDERS[pid]['label']}／{display_model(pid)}］"
+
+
+# --- 課金ガード（#41 ④・統合仕様15〜19） -----------------------------------
+# 設定キー（外部のみ）：
+#   prov:<id>:limit_calls／limit_out_tokens   … 上限（課金モデルを使うには両方とも必須）
+#   prov:<id>:usage_calls／usage_out_tokens   … 積み上げた使用量（DB に残り、再起動でも消えない）
+#   prov:sakura:month／month_calls／month_warned … さくらの今月の送信回数（無償枠の目安）
+
+SAKURA_FREE_MONTHLY = 3000
+SAKURA_WARN_AT = 2700
+
+
+def is_billable(pid, model_id):
+    """課金ガードの対象か：外部で、料金表（さくらはプラン）で無料と確かめられていないモデル。
+
+    ローカルと無料モデル（Z.ai の GLM-4.7/4.5-Flash、さくらの無償プランの対象モデル）は対象外。
+    カタログに無い手入力のモデルは課金の可能性ありとして対象にする。
+    """
+    return is_external(pid) and not is_free(pid, model_id)
+
+
+def is_sakura_free(pid):
+    return pid == "sakura" and sakura_plan() == "free"
+
+
+def _int_setting(key):
+    try:
+        v = int(_setting(key) or 0)
+    except ValueError:
+        return 0
+    return v
+
+
+def billing_limits(pid):
+    """(呼び出し回数, 出力トークン) の上限。どちらかが未設定・0以下なら None。"""
+    calls = _int_setting(pkey(pid, "limit_calls"))
+    tokens = _int_setting(pkey(pid, "limit_out_tokens"))
+    if calls <= 0 or tokens <= 0:
+        return None
+    return calls, tokens
+
+
+def billing_usage(pid):
+    """(送信した回数, 出力トークン) の積み上げ。"""
+    return max(0, _int_setting(pkey(pid, "usage_calls"))), max(0, _int_setting(pkey(pid, "usage_out_tokens")))
+
+
+def _set(key, value):
+    import db
+    db.set_setting(key, str(value))
+
+
+def count_send(pid, billable):
+    """送信の直前に呼ぶ：課金モデルなら回数を1増やす（再試行・フォールバックの送信も数える）。
+    さくらは、プランにかかわらず今月の送信回数も数える（無償枠の目安）。"""
+    if billable:
+        _set(pkey(pid, "usage_calls"), billing_usage(pid)[0] + 1)
+    if pid == "sakura":
+        _count_sakura_month()
+
+
+def add_billed_tokens(pid, n):
+    if n > 0:
+        _set(pkey(pid, "usage_out_tokens"), billing_usage(pid)[1] + int(n))
+
+
+def reset_usage(pid):
+    _set(pkey(pid, "usage_calls"), 0)
+    _set(pkey(pid, "usage_out_tokens"), 0)
+
+
+def _this_month():
+    import time
+    return time.strftime("%Y-%m", time.localtime())
+
+
+def sakura_month_calls():
+    """今月のさくらへの送信回数（アプリからの送信分の目安）。月が変わったら0。"""
+    if _setting(pkey("sakura", "month")) != _this_month():
+        return 0
+    return max(0, _int_setting(pkey("sakura", "month_calls")))
+
+
+def _count_sakura_month():
+    month = _this_month()
+    if _setting(pkey("sakura", "month")) != month:
+        _set(pkey("sakura", "month"), month)
+        _set(pkey("sakura", "month_calls"), 0)
+        _set(pkey("sakura", "month_warned"), "")
+    n = sakura_month_calls() + 1
+    _set(pkey("sakura", "month_calls"), n)
+    if is_sakura_free("sakura") and n >= SAKURA_WARN_AT and _setting(pkey("sakura", "month_warned")) != month:
+        _set(pkey("sakura", "month_warned"), month)
+        try:
+            import popups
+            popups.push("sakura_quota", "さくらの無償枠が残りわずかです",
+                        f"今月のさくらの AI Engine への送信が {n:,} 回になりました（無償枠は月 "
+                        f"{SAKURA_FREE_MONTHLY:,} リクエスト。アプリからの送信分の目安です）。"
+                        "枠を超えるとレート制御がかかり、生成が失敗するようになります",
+                        group="sakura_quota")
+        except Exception:
+            pass

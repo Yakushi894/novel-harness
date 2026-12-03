@@ -37,6 +37,10 @@ def _use(pid="zai", model=None):
     db.set_setting("llm_provider", pid)
     db.set_setting(f"prov:{pid}:consent", "1")
     db.set_setting(f"prov:{pid}:api_key", KEY)
+    if pid == "sakura":
+        # ④ で、さくらの従量課金プラン（既定）は課金ガードの対象になったため、送受信を見る
+        # テストでは無償プランにする（課金ガードは tests/test_billing_guard.py で確かめる）
+        db.set_setting("prov:sakura:plan", "free")
     if model:
         db.set_setting(f"prov:{pid}:model", model)
 
