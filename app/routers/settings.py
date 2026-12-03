@@ -100,7 +100,14 @@ def _provider_card():
             extra = (f"<div class='row'><label class='switch'><input type='checkbox' name='zai_thinking' "
                      f"value='1' {'checked' if on else ''}><span class='sl'></span></label>"
                      "思考を使う（OFF にすると、思考を止められるモデル（GLM-4.5-Flash）だけ思考なしで送ります。"
-                     "GLM-4.7-Flash などは思考を止められません）</div>")
+                     "GLM-4.7-Flash などは思考を止められません）</div>"
+                     "<div class='row'>混雑時の再試行：回数 "
+                     f"<input type='text' name='zai_congestion_max' value='{providers.congestion_retry_max(pid)}' style='width:4em'>"
+                     "　間隔（秒） "
+                     f"<input type='text' name='zai_congestion_wait' value='{providers.congestion_wait(pid)}' style='width:4em'>"
+                     "（混雑（429）や最初の応答のタイムアウトのとき、この間隔で再試行します。"
+                     "使い切ったら GLM-4.7-Flash → GLM-4.5-Flash（どちらも無料）にフォールバックし、"
+                     "全画面のポップアップで知らせます。既定は5回・15秒）</div>")
         else:
             plan = providers.sakura_plan()
             extra = ("<div class='row'>契約プラン <select name='sakura_plan'>"
@@ -125,6 +132,7 @@ def _provider_card():
     <p>現在の接続先：{now}</p>
     <div class='row'>{radios}</div>
     <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
+    <p class='muted'>接続先・モデルの変更は、実行中のジョブには効かず、次のジョブから効きます（同意の取り消しだけは、実行中のジョブにも直ちに効き、外部への送信を止めます）。</p>
     {blocks}
     <p class='muted'>同意は接続先ごとに記録します（Z.ai に同意しても、さくらへの送信には別に同意が要ります）。外部の間は全ページ上部に「外部送信中」の帯が出ます。</p>
     </div>"""
@@ -356,6 +364,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   zai_model: str = Form(""), zai_model_custom: str = Form(""),
                   zai_revise_model: str = Form(""), zai_revise_model_custom: str = Form(""),
                   zai_thinking: str = Form(""),
+                  zai_congestion_max: str = Form(""), zai_congestion_wait: str = Form(""),
                   sakura_base_url: str = Form(""), sakura_api_key: str = Form(""),
                   sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
                   sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
@@ -366,6 +375,14 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
         "sakura": (sakura_base_url, sakura_api_key, sakura_model, sakura_model_custom,
                    sakura_revise_model, sakura_revise_model_custom),
     }, zai_thinking, sakura_plan)
+    # 混雑時の再試行（#41 ③）。欄の無い旧い送信や数字以外では変えない
+    for key, raw, lo, hi in (("congestion_max", zai_congestion_max, 0, 10),
+                             ("congestion_wait", zai_congestion_wait, 1, 120)):
+        try:
+            if raw.strip():
+                db.set_setting(providers.pkey("zai", key), str(max(lo, min(hi, int(raw.strip())))))
+        except ValueError:
+            pass
     # #44：URL を変えたのにキーを入れ直していなければ、保存済みのキーを消す
     # （キーを再表示しない設計を、URL の書き換えで回り込ませない）
     old_local = llm.base_url()

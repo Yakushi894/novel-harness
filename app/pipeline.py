@@ -17,6 +17,7 @@ import traceback
 
 import db
 import llm
+import popups
 import prompts
 import providers
 import search
@@ -2147,11 +2148,46 @@ def _retry_notice_text(attempt, total, wait_s, chars, phase):
             f"（{attempt}/{total}、切断までに約{chars}文字受信、{wait_s}秒後に再試行）")
 
 
-def _truncation_notice_text(phase, chars):
-    """本文系の出力が上限で途中まで切れたときのお知らせ文（#41 仕様34）。"""
+def _truncation_notice_text(phase, chars, reason="length"):
+    """本文系の出力が途中まで切れたときのお知らせ文（#41 仕様34・#59）。"""
     label = phase or "生成"
+    if reason == "sensitive":
+        return (f"{label}：接続先がセンシティブな内容を検出して生成を打ち切ったため、本文が約{chars}文字の"
+                "途中で切れています。表現を和らげてから「続き」で書き足してください")
     return (f"{label}：出力上限（Max Tokens）に達したため、本文が約{chars}文字の途中で"
             "切れています。必要なら「続き」で書き足してください")
+
+
+def _congestion_notice_text(attempt, total, wait_s, err, phase):
+    """混雑リトライのお知らせ文（#41 統合仕様10）。"""
+    label = phase or "生成"
+    why = ("最初の応答が届かなかった" if getattr(err, "code", None) == "first_token_timeout"
+           else "接続先が混雑している")
+    return f"{label}：{why}ため再試行します（{attempt}/{total}、{wait_s}秒後）"
+
+
+def _on_fallback(work, job_id, event, frm, to, detail, phase):
+    """フォールバックの記録：お知らせとポップアップ（統合仕様10・11・13、変更E）。
+
+    同じジョブのポップアップは group で最新1件に集約する。
+    """
+    pid = providers.active_provider_id()
+    to_label = providers.model_label(pid, to)
+    from_label = providers.model_label(pid, frm)
+    if event == "switched":
+        title = "フォールバックしました"
+        body = f"{detail}、{to_label} にフォールバックしました（{from_label} から。このジョブの間は {to_label} を使います）"
+    else:
+        title = "フォールバックできませんでした"
+        body = f"{from_label} が混雑していたため {to_label} へのフォールバックを試みましたが、失敗しました：{detail}"
+    if phase:
+        body += f"【発生箇所：{phase}】"
+    if work:
+        body_with_title = f"「{work['title']}」：{body}"
+        add_notice(work, body)
+    else:
+        body_with_title = body
+    popups.push("fallback", title, body_with_title, group=f"fallback:{job_id}")
 
 
 def _queue_left(work_id):
@@ -2713,14 +2749,23 @@ def worker_loop():
             if not claim_job(job["id"]):
                 continue  # 取り出した直後に停止された（#22）
             work = db.one("SELECT * FROM works WHERE id=?", (job["work_id"],))
+            # ジョブ単位の状態の初期化（#41 統合仕様27・#50）：接続先とモデルを固定し、
+            # フォールバックを戻す（前のジョブのフォールバックを持ち越さない）
+            providers.pin_for_job()
+            llm.begin_job()
             llm.USAGE_SINK.set(_usage_sink_for(job["id"]))
             llm.CANCEL_CHECK.set((lambda jid: lambda: _cancelled({"id": jid}))(job["id"]))
             if work:
                 llm.RETRY_NOTICE.set((lambda w: lambda attempt, total, wait_s, chars, phase:
                                       add_notice(w, _retry_notice_text(
                                           attempt, total, wait_s, chars, phase)))(work))
-                llm.TRUNCATION_NOTICE.set((lambda w: lambda phase, chars:
-                                           add_notice(w, _truncation_notice_text(phase, chars)))(work))
+                llm.TRUNCATION_NOTICE.set((lambda w: lambda phase, chars, reason="length":
+                                           add_notice(w, _truncation_notice_text(phase, chars, reason)))(work))
+                llm.CONGESTION_NOTICE.set((lambda w: lambda attempt, total, wait_s, err, phase:
+                                           add_notice(w, _congestion_notice_text(
+                                               attempt, total, wait_s, err, phase)))(work))
+            llm.FALLBACK_NOTICE.set((lambda w, jid: lambda event, frm, to, detail, phase:
+                                     _on_fallback(w, jid, event, frm, to, detail, phase))(work, job["id"]))
             llm._PHASE_WID.set(job["work_id"])
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
             if work:
@@ -2770,6 +2815,10 @@ def worker_loop():
                 llm.CANCEL_CHECK.set(None)
                 llm.RETRY_NOTICE.set(None)
                 llm.TRUNCATION_NOTICE.set(None)
+                llm.CONGESTION_NOTICE.set(None)
+                llm.FALLBACK_NOTICE.set(None)
+                llm.end_job()
+                providers.unpin()
                 llm._PHASE_WID.set(None)
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",

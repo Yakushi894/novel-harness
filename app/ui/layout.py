@@ -254,6 +254,7 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>{esc(title)}</title><style>{CSS}</style></head><body>"
         f"<div class='layout'>{sidebar(current_id, chapters)}"
-        f"<div class='main'><h1>{esc(title)}</h1>{body}</div></div>{auto}{UX_SCRIPT}</body></html>")
+        f"<div class='main'><h1>{esc(title)}</h1>{body}</div></div>{auto}{UX_SCRIPT}"
+        "<script src='/popups.js' defer></script></body></html>")
 
 

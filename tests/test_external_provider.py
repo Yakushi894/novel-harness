@@ -26,8 +26,9 @@ def _reset(monkeypatch):
     monkeypatch.setattr(llm, "MOCK", False)
     monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
     for cv in (llm.RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK, llm.TRUNCATION_NOTICE,
-               llm.MODEL_OVERRIDE):
+               llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE, llm.FALLBACK_NOTICE):
         cv.set(None)
+    providers.unpin()
     yield
     _clear()
 
@@ -188,8 +189,16 @@ def test_external_stream_success(monkeypatch):
     assert usage and usage[-1]["completion_tokens"] == 9
 
 
+def _no_congestion_layer():
+    # ③ で混雑の再試行・フォールバックが入ったため、ここでは送受信の層だけを見る
+    # （再試行とフォールバックは tests/test_fallback_popup.py で確かめる）
+    db.set_setting("prov:zai:congestion_max", "0")
+    db.set_setting("prov:zai:model", "glm-4.5-flash")  # 切り替え先の無いモデル
+
+
 def test_429_is_congestion_sent_once_without_oneshot(monkeypatch):
     _use("zai")
+    _no_congestion_layer()
     calls = _install(monkeypatch, [FakeResp(
         429, body=json.dumps({"error": {"code": "1305", "message": "busy"}}).encode())])
     with pytest.raises(llm.ExternalAPIError) as ei:
@@ -201,6 +210,7 @@ def test_429_is_congestion_sent_once_without_oneshot(monkeypatch):
 
 def test_first_token_timeout_is_congestion(monkeypatch):
     _use("zai")
+    _no_congestion_layer()
     calls = _install(monkeypatch, [httpx.ReadTimeout("timed out", request=_req())])
     with pytest.raises(llm.ExternalAPIError) as ei:
         llm.chat("auto", "s", "u")
@@ -339,6 +349,7 @@ def test_notices_carry_provider_name():
 
 def test_error_event_in_stream_is_raised(monkeypatch):
     _use("zai")
+    _no_congestion_layer()
     _install(monkeypatch, [FakeResp(200, _sse(
         {"choices": [{"delta": {"reasoning_content": "考え"}}]},
         {"error": {"code": "1305", "message": "busy"}},
