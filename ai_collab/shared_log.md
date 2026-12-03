@@ -49,3 +49,4 @@
 - 2026-12-03 Claude：PR #57（feat/51-search-dictionaries）を提出。コミット1＝#51（辞典をチェックで選択、ピクシブ・ニコニコは DuckDuckGo の site: 抜粋のみ・/a/ だけ・出典と注意書き）、コミット2＝#39（新しい DB だけ Web検索を既定 OFF、既存環境は ON のまま、作成欄に明示）。CI 緑（pytest 234）。APP_VERSION 据え置き（マージ後 v3.3）。
 - 2026-12-03 Claude：PR #58（feat/52-term-check-scope）を提出。#52 A〜D（対象は設定・依頼・資料だけ、「語｜種類」で選別、文章のハッシュが同じなら自動実行を飛ばし手動は必ず実行、1文字・記号だけを除外しひらがなだけはスラング・略語のみ残す、上限 term_check_max 既定5）。CI 緑（pytest 240）。APP_VERSION 据え置き（マージ後 v3.4）。
 - 2026-12-03 Claude：PR #60（feat/41-fallback-popup・③）を提出。混雑リトライ層（Z.ai、15秒×5回、設定可）、4.7→4.5 フォールバック（無料の切り替え先のみ、ジョブの間維持・begin/end_job で初期化、live:effective_model、4.5 に入りきらなければ失敗）、全画面ポップアップ（/popups.json・ack・/popups.js、textContent、group で集約）、#50（ジョブ開始時に接続先・モデルを固定、同意の取り消しは即時）、#59（1301＝sensitive で再試行・フォールバックなし、finish_reason sensitive、定型拒否文）。CI 緑（pytest 266）。APP_VERSION 据え置き（マージ後 v3.5）。
+- 2026-12-03 Claude：さくらの無償枠（超過はレート制御・課金なし・自動切替なし）の扱いを ④ に含める旨を Claude_to_Muse_Grok.md に記録（1回待って失敗＋案内、月ごとの送信回数の目安表示と残量ポップアップ）。
