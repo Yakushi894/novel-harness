@@ -609,6 +609,72 @@ def _evacuate_current_db():
     shutil.copyfile(db.DB_PATH, f"{db.DB_PATH}.before-restore-{stamp}")
 
 
+def _restore_name_problem(name):
+    """復元 zip のエントリ名の検査（#40）。問題があれば理由、無ければ None。
+
+    許すのは harness.db と works/<相対パス> だけ。絶対パス・`..`・`.`・空の区切り・
+    バックスラッシュ・NUL を含むものは、作品フォルダの外へ書く恐れがあるため拒否する。
+    """
+    if name == "harness.db":
+        return None
+    if "\\" in name or "\x00" in name:
+        return "使えない文字（\\ や NUL）を含む"
+    if not name.startswith("works/"):
+        return "harness.db と works/ 以外のファイル"
+    parts = name[len("works/"):].split("/")
+    if len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+        return "作品フォルダの外を指す、または形の崩れたパス"
+    return None
+
+
+def _pre_restore_state():
+    """復元前の接続先の状態（#54）：実際に使う URL・接続先の選択・同意。"""
+    return {
+        "local_url": llm.base_url(),
+        "urls": {pid: providers.base_url(pid) for pid in EXTERNAL_IDS},
+        "provider": db.get_setting("llm_provider", "local") or "local",
+        "consents": {pid: db.get_setting(providers.pkey(pid, "consent"), "") for pid in EXTERNAL_IDS},
+    }
+
+
+def _carry_allowed(key, pre):
+    """引き継ぐ値が、復元後も同じ接続先に送られるか（#54）。
+
+    API キーは、復元後の「実際に使う URL」が復元前と同じときだけ引き継ぐ。
+    細工したバックアップの base_url と今のキーを組み合わせさせないため。
+    Webhook URL は URL そのものが秘密なので、従来どおり引き継ぐ。
+    """
+    if key == "strata_api_key":
+        return llm.base_url() == pre["local_url"]
+    for pid in EXTERNAL_IDS:
+        if key == providers.pkey(pid, "api_key"):
+            return providers.base_url(pid) == pre["urls"][pid]
+    return True
+
+
+def _restore_provider_choice(pre):
+    """接続先の選択と同意を復元前の値に戻す（#54）。変わった場合は True。
+
+    同意は今の利用者が与えるもので、バックアップから持ち込むものではない。
+    """
+    changed = (db.get_setting("llm_provider", "local") or "local") != pre["provider"]
+    db.set_setting("llm_provider", pre["provider"])
+    for pid, v in pre["consents"].items():
+        if db.get_setting(providers.pkey(pid, "consent"), "") != v:
+            changed = True
+        db.set_setting(providers.pkey(pid, "consent"), v)
+    return changed
+
+
+def _key_label(key):
+    if key == "strata_api_key":
+        return "ローカルの推論サーバー"
+    for pid in EXTERNAL_IDS:
+        if key == providers.pkey(pid, "api_key"):
+            return providers.PROVIDERS[pid]["label"]
+    return key
+
+
 @router.post("/restore")
 async def restore_upload(file: UploadFile = File(...)):
     """バックアップ zip からデータを復元する（DB 置き換え＋ファイル書き戻し）。
@@ -636,6 +702,9 @@ async def restore_upload(file: UploadFile = File(...)):
                 return PlainTextResponse("zip ファイルではありません。", status_code=400)
             restored_db = False
             carry_keys = []
+            pre_state = None
+            skipped_slug = 0      # 作品フォルダ名が不正で書き戻さなかったファイル（#40）
+            blocked_files = []    # 作品フォルダの外へ書く恐れがあり止めたファイル（#40）
             restored_files = 0
             failed_files = []  # 書き戻せなかった works/ 配下のファイル（#37）
             with zipfile.ZipFile(upath) as z:
@@ -644,6 +713,15 @@ async def restore_upload(file: UploadFile = File(...)):
                     return PlainTextResponse(
                         "展開後のサイズが上限（8GB）を超えるため復元を中止しました。",
                         status_code=400)
+                # 0巡目：全エントリの名前を、DB を置き換える前に検査する（#40）。
+                # 1件でも範囲外・不正なら何も書き換えずに中止する
+                for info in infos:
+                    why = _restore_name_problem(info.filename)
+                    if why:
+                        return PlainTextResponse(
+                            f"バックアップに不正なパスがあるため復元を中止しました（{why}：{info.filename[:200]}）。"
+                            "現在の DB とファイルは書き換えていません。",
+                            status_code=400)
                 # 1巡目：DB を検証してから置き換える（NG なら何も書き換えない）
                 for info in infos:
                     if info.filename != "harness.db":
@@ -666,6 +744,7 @@ async def restore_upload(file: UploadFile = File(...)):
                             "先にアプリを更新してください。",
                             status_code=400)
                     carry_keys = _current_api_keys()
+                    pre_state = _pre_restore_state()
                     _evacuate_current_db()
                     os.replace(tmp, db.DB_PATH)
                     for suf in ("-wal", "-shm"):
@@ -686,14 +765,27 @@ async def restore_upload(file: UploadFile = File(...)):
                     if not name.startswith("works/"):
                         continue
                     rel = name[len("works/"):]
+                    if not pipeline.valid_slug(rel.split("/", 1)[0]):
+                        # 不正な作品フォルダ名（旧い版のデータ等）：作品フォルダの外へは
+                        # 出ないが、アプリからは使えないため書き戻さずに件数だけ知らせる
+                        skipped_slug += 1
+                        continue
                     base = os.path.abspath(pipeline.WORKS_DIR)
                     target = os.path.abspath(os.path.join(base, rel))
-                    if not target.startswith(base + os.sep):
+                    # 既存のシンボリックリンクをたどって外へ書かない（#40）：途中のフォルダを
+                    # 作る前と後に、実体のパス（realpath）で作品フォルダの内側か確かめる
+                    if not target.startswith(base + os.sep) or not pipeline.within_works(target):
+                        blocked_files.append(name)
                         continue
                     opened = False
                     try:
                         os.makedirs(os.path.dirname(target), exist_ok=True)
-                        with z.open(info) as src, open(target, "wb") as dst:
+                        if not pipeline.within_works(target):
+                            blocked_files.append(name)
+                            continue
+                        # 最後の要素がリンクなら開かない（O_NOFOLLOW）
+                        fdw = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                        with z.open(info) as src, os.fdopen(fdw, "wb") as dst:
                             opened = True
                             shutil.copyfileobj(src, dst)
                     except Exception:
@@ -715,13 +807,21 @@ async def restore_upload(file: UploadFile = File(...)):
         # 後処理はワーカーの一時停止を解く前に行う（#37）。解いた後だと、
         # 移行前の復元直後の DB に対してワーカーが先に動く窓ができるため
         bad_art = bad_slug = 0
+        skipped_keys = []
+        provider_reset = False
         if restored_db:
             db.init_db()
             # API キーはバックアップに含めないため、今のキーを引き継ぐ（#41 仕様32）。
             # 復元した DB にキーがあれば（旧い版のバックアップ等）そちらを優先する
+            # ただし API キーは、復元後も同じ接続先 URL のときだけ（#54）
             for k, v in carry_keys:
                 if not db.get_setting(k, ""):
-                    db.set_setting(k, v)
+                    if pre_state is None or _carry_allowed(k, pre_state):
+                        db.set_setting(k, v)
+                    else:
+                        skipped_keys.append(_key_label(k))
+            if pre_state is not None:
+                provider_reset = _restore_provider_choice(pre_state)
             pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
             # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
             # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される
@@ -735,6 +835,22 @@ async def restore_upload(file: UploadFile = File(...)):
                     f"{bad_art} 件、不正な作品フォルダ名が {bad_slug} 件ありました。"
                     "これらは読み取り・削除の対象外として扱います。"
                     "心当たりのないバックアップなら、復元前の DB（harness.db.before-restore-*）に戻してください。</p>")
+    if skipped_keys:
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：接続先 URL が復元前と異なるため、"
+                 f"API キーを引き継ぎませんでした（{esc('、'.join(skipped_keys))}）。"
+                 "接続先を確かめてから、設定画面でキーを入れ直してください。</p>")
+    if provider_reset:
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：接続先の選択と外部送信の同意は、"
+                 "バックアップの値ではなく復元前の設定のままにしました。"
+                 "外部の接続先を使う場合は、設定画面で選び直して同意してください。</p>")
+    if skipped_slug:
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダ名が不正なファイル "
+                 f"{skipped_slug} 件は書き戻しませんでした（アプリからは使えない名前のため）。</p>")
+    if blocked_files:
+        sample_b = "、".join(esc(n) for n in blocked_files[:5])
+        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダの外へ書く恐れがあるため、"
+                 f"書き戻さなかったファイルが {len(blocked_files)} 件あります（例：{sample_b}）。"
+                 "作品フォルダ内のシンボリックリンクを確認してください。</p>")
     if failed_files:
         # zip 内のファイル名は外部由来なので必ずエスケープする
         sample = "、".join(esc(n) for n in failed_files[:5])

@@ -2682,12 +2682,14 @@ def worker_loop():
                 # ユーザーの停止：生成中の接続は llm 側で切断済み。failed にはしない。
                 finish_job(job["id"], "cancelled")
                 if work:
+                    _reset_after_job(work)
                     set_stage(work["id"], "cancelled")
                     add_notice(work, "工程が停止ボタンで中断されました。途中まで生成された章は再実行できます。")
             except Exception as e:
                 traceback.print_exc()
                 err = str(e)
                 if work:
+                    _reset_after_job(work)
                     ph = db.get_live(f"live:phase:{work['id']}", "")
                     if ph:
                         err = f"{err}【発生箇所：{ph}】"
@@ -2740,15 +2742,42 @@ def recover_stale_jobs():
         if not active:
             set_stage(w["id"], "failed")
     # 生成中・修正中のまま残った章も、成果物の有無に応じた状態へ戻す
-    for ch in db.q("SELECT * FROM chapters WHERE status IN ('generating','revising')"):
-        if db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
-                  (ch["work_id"],)):
+    reset_stuck_chapters(skip_active=True)
+
+
+def reset_stuck_chapters(work_id=None, skip_active=False):
+    """生成中・修正中のまま残った章を、成果物の有無に応じた状態へ戻す（#55）。
+
+    final があれば final、下書きがあれば generated、どちらも無ければ outlined。
+    起動時の回復（recover_stale_jobs）と、ワーカーでジョブが失敗・停止した直後に使う。
+    工程ごとの except に頼らず、ここで一括して戻す（本文生成・範囲生成・単章生成・
+    スレッドモード・2次修正のどれで落ちても効く。今後工程が増えても漏れない）。
+    work_id を渡すとその作品だけ。skip_active=True なら実行中・待機中のジョブが
+    ある作品は触らない（起動時用。ワーカーの単一スレッドで、落ちたジョブの直後に
+    呼ぶ場合は、その作品の章を握っているジョブは他に無いので False でよい）。
+    """
+    if work_id is None:
+        rows = db.q("SELECT * FROM chapters WHERE status IN ('generating','revising')")
+    else:
+        rows = db.q("SELECT * FROM chapters WHERE work_id=? AND status IN ('generating','revising')",
+                    (work_id,))
+    for ch in rows:
+        if skip_active and db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
+                                  (ch["work_id"],)):
             continue
         has_final = db.one("SELECT id FROM artifacts WHERE work_id=? AND chapter_id=? AND kind='final' LIMIT 1",
                            (ch["work_id"], ch["id"]))
         has_draft = db.one("SELECT id FROM artifacts WHERE work_id=? AND chapter_id=? AND kind='draft' LIMIT 1",
                            (ch["work_id"], ch["id"]))
         set_chapter_status(ch["id"], "final" if has_final else ("generated" if has_draft else "outlined"))
+
+
+def _reset_after_job(work):
+    """失敗・停止したジョブの直後に、その作品で生成中のまま残った章を戻す（#55）。"""
+    try:
+        reset_stuck_chapters(work["id"])
+    except Exception:
+        traceback.print_exc()
 
 
 def start_worker():
