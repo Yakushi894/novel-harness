@@ -333,3 +333,84 @@ def test_notices_carry_provider_name():
                                     (w["id"],))]
     assert rows[0] == "ローカルのお知らせ"
     assert rows[1].startswith("外部のお知らせ") and "Z.ai" in rows[1]
+
+
+# --- #47：応答中のエラー・空の本文 ----------------------------------------
+
+def test_error_event_in_stream_is_raised(monkeypatch):
+    _use("zai")
+    _install(monkeypatch, [FakeResp(200, _sse(
+        {"choices": [{"delta": {"reasoning_content": "考え"}}]},
+        {"error": {"code": "1305", "message": "busy"}},
+    ))])
+    with pytest.raises(llm.ExternalAPIError) as ei:
+        llm.chat("auto", "s", "u", body=True)
+    assert ei.value.kind == "congestion" and ei.value.code == "1305"
+
+
+def test_json_200_without_choices_is_external_error(monkeypatch):
+    _use("zai")
+    _install(monkeypatch, [FakeResp(200, body=json.dumps({"id": "x"}).encode(),
+                                    ctype="application/json")])
+    with pytest.raises(llm.ExternalAPIError) as ei:
+        llm.chat("auto", "s", "u")
+    assert ei.value.kind == "other" and ei.value.status == 200
+
+
+def test_json_200_with_error_is_classified(monkeypatch):
+    _use("zai")
+    _install(monkeypatch, [FakeResp(200, body=json.dumps(
+        {"error": {"code": "1308", "message": "limit"}}).encode(), ctype="application/json")])
+    with pytest.raises(llm.ExternalAPIError) as ei:
+        llm.chat("auto", "s", "u")
+    assert ei.value.kind == "quota"
+
+
+def test_external_empty_body_fails_but_short_body_passes(monkeypatch):
+    _use("zai")
+    _install(monkeypatch, [
+        FakeResp(200, _sse({"choices": [{"delta": {"reasoning_content": "考え"}}]},
+                           {"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+        FakeResp(200, _sse({"choices": [{"delta": {"content": "はい。"}}]},
+                           {"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+        FakeResp(200, _sse({"choices": [{"delta": {"content": "  "}}]})),
+    ])
+    with pytest.raises(llm.EmptyBodyError):
+        llm.chat("auto", "s", "u", body=True)
+    assert llm.chat("auto", "s", "u", body=True) == "はい。"  # 短くても中身があれば通す
+    assert llm.chat("auto", "s", "u") == "  "  # 本文系でない呼び出しは従来どおり
+
+
+def _local_reply(content):
+    def fake(payload, model, max_tokens, timeout_s, progress=None, **kw):
+        return {"choices": [{"message": {"content": content}}]}
+    return fake
+
+
+def test_local_empty_body_fails(monkeypatch):
+    monkeypatch.setattr(llm, "base_url", lambda: "http://local.test")
+    monkeypatch.setattr(llm, "_chat_streaming", _local_reply(""))
+    with pytest.raises(llm.EmptyBodyError):
+        llm.chat("m", "s", "u", body=True)
+    assert llm.chat("m", "s", "u") == ""  # 本文系でなければ従来どおり
+    monkeypatch.setattr(llm, "_chat_streaming", _local_reply("短い本文"))
+    assert llm.chat("m", "s", "u", body=True) == "短い本文"
+
+
+def test_empty_continuation_counts_as_stall(monkeypatch):
+    import pipeline
+    from conftest import make_work, make_chapter
+    w = dict(make_work())
+    ch = dict(make_chapter(w, 1, title="t", outline="o"))
+    monkeypatch.setattr(pipeline, "work_min_chars", lambda work: 5000)
+    monkeypatch.setattr(pipeline, "_cancelled", lambda job: False)
+    calls = []
+
+    def empty_chat(*a, **k):
+        calls.append(1)
+        raise llm.EmptyBodyError("空")
+
+    monkeypatch.setattr(pipeline.llm, "chat", empty_chat)
+    with pytest.raises(RuntimeError, match="最低文字数に届きませんでした"):
+        pipeline.ensure_min_chars({"id": 0}, w, ch, "書き出し")
+    assert len(calls) == 2  # 空の書き足しは「進まなかった回」として2回で打ち切る

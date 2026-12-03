@@ -62,7 +62,7 @@ def test_external_requires_consent():
 
 
 def test_external_with_consent_shows_banner_everywhere():
-    r = _client().post("/settings", data=_form(llm_provider="zai", ext_consent="1",
+    r = _client().post("/settings", data=_form(llm_provider="zai", zai_consent="1",
                                                zai_api_key=ZKEY), follow_redirects=False)
     assert r.status_code == 303 and "err=" not in r.headers["location"]
     assert providers.active_provider_id() == "zai"
@@ -203,3 +203,111 @@ def test_restore_prefers_keys_in_backup():
         os.remove(p)
     assert _restore(buf.getvalue()).status_code == 200
     assert db.get_setting("prov:zai:api_key") == "from-backup"
+
+
+# --- #48：同意は接続先ごと -------------------------------------------------
+
+def test_consent_is_per_provider():
+    db.set_setting("llm_provider", "zai")
+    db.set_setting("prov:zai:consent", "1")
+    html = _client().get("/settings").text
+    assert "Z.aiへの外部送信に同意します" in html and "さくらの AI Engineへの外部送信に同意します" in html
+    # zai の同意はそのまま送り、sakura の同意は送らずに sakura を選ぶ → ローカルのままエラー
+    r = _client().post("/settings", data=_form(llm_provider="sakura", zai_consent="1"),
+                       follow_redirects=False)
+    assert "consent" in r.headers["location"]
+    assert providers.active_provider_id() == "local"
+    assert db.get_setting("prov:sakura:consent") == "0"
+    assert db.get_setting("prov:zai:consent") == "1"
+    # sakura に同意して選べば sakura になる
+    _client().post("/settings", data=_form(llm_provider="sakura", sakura_consent="1"),
+                   follow_redirects=False)
+    assert providers.active_provider_id() == "sakura"
+    # チェックを外して保存すると、その接続先の同意を取り消す
+    assert db.get_setting("prov:zai:consent") == "0"
+
+
+# --- #44：URL を変えたらキーを消す -----------------------------------------
+
+def test_changing_external_url_clears_key():
+    db.set_setting("prov:zai:api_key", ZKEY)
+    r = _client().post("/settings", data=_form(zai_base_url="https://attacker.example/v4"),
+                       follow_redirects=False)
+    assert "keycleared_zai" in r.headers["location"]
+    assert db.get_setting("prov:zai:api_key") == ""
+    page = _client().get("/settings?" + r.headers["location"].split("?", 1)[1]).text
+    assert "Z.ai の接続先 URL を変えたため" in page
+
+
+def test_changing_url_with_new_key_keeps_new_key():
+    db.set_setting("prov:zai:api_key", ZKEY)
+    r = _client().post("/settings", data=_form(zai_base_url="https://other.example/v4",
+                                               zai_api_key="sk-new"), follow_redirects=False)
+    assert "keycleared" not in r.headers["location"]
+    assert db.get_setting("prov:zai:api_key") == "sk-new"
+
+
+def test_same_effective_url_keeps_key():
+    db.set_setting("prov:zai:api_key", ZKEY)
+    # 既定値と同じ URL を明示（末尾 / 付き）しても、実際に使う URL は変わらない
+    r = _client().post("/settings",
+                       data=_form(zai_base_url=providers.PROVIDERS["zai"]["base_url"] + "/"),
+                       follow_redirects=False)
+    assert "keycleared" not in r.headers["location"]
+    assert db.get_setting("prov:zai:api_key") == ZKEY
+    # 空欄のまま（既定値）も変わらない
+    _client().post("/settings", data=_form(), follow_redirects=False)
+    assert db.get_setting("prov:zai:api_key") == ZKEY
+
+
+def test_changing_local_url_clears_local_key():
+    db.set_setting("strata_base_url", "http://192.168.1.10:8080")
+    db.set_setting("strata_api_key", LKEY)
+    r = _client().post("/settings", data=_form(strata_base_url="http://192.168.1.10:8080/"),
+                       follow_redirects=False)
+    assert "keycleared" not in r.headers["location"]  # 末尾 / の違いでは消さない
+    assert db.get_setting("strata_api_key") == LKEY
+    r = _client().post("/settings", data=_form(strata_base_url="http://evil.example:8080"),
+                       follow_redirects=False)
+    assert "keycleared_local" in r.headers["location"]
+    assert db.get_setting("strata_api_key") == ""
+
+
+# --- #45：Webhook URL ---------------------------------------------------
+
+WEBHOOK = "https://nas.example/webapi/entry.cgi?api=SYNO.Chat.External&token=SECRET-TOKEN-4521"
+
+
+def test_webhook_url_hidden_kept_and_clearable():
+    _client().post("/settings", data=_form(chat_webhook_url=WEBHOOK), follow_redirects=False)
+    assert db.get_setting("chat_webhook_url") == WEBHOOK
+    html = _client().get("/settings").text
+    assert "SECRET-TOKEN-4521" not in html and "設定済み" in html
+    # 空欄で保存しても消えない
+    _client().post("/settings", data=_form(), follow_redirects=False)
+    assert db.get_setting("chat_webhook_url") == WEBHOOK
+    # 「消す」にチェックすると消える
+    _client().post("/settings", data=_form(chat_webhook_clear="1"), follow_redirects=False)
+    assert db.get_setting("chat_webhook_url") == ""
+
+
+def test_backup_excludes_webhook_and_restore_carries_it():
+    db.set_setting("chat_webhook_url", WEBHOOK)
+    try:
+        zipped, raw = _backup_db_bytes()
+        assert b"SECRET-TOKEN-4521" not in raw
+        assert _restore(zipped).status_code == 200
+        assert db.get_setting("chat_webhook_url") == WEBHOOK
+    finally:
+        db.set_setting("chat_webhook_url", "")
+
+
+# --- #46：使用モデルの表示 ---------------------------------------------------
+
+def test_model_caption_external_vs_local():
+    assert "ロード中モデル：" in _client().get("/").text
+    db.set_setting("llm_provider", "zai")
+    db.set_setting("prov:zai:consent", "1")
+    html = _client().get("/").text
+    assert "使用モデル：GLM-4.7-Flash（無料）" in html
+    assert "ロード中モデル：" not in html

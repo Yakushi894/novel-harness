@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 import db
 import llm
+import notify
 import pipeline
 import providers
 from ui.helpers import (_num_row)
@@ -37,7 +38,10 @@ DOCKERHUB_SVG = (
 EXTERNAL_IDS = ("zai", "sakura")
 CUSTOM_MODEL = "__custom__"
 SETTINGS_ERRORS = {
-    "consent": "外部の接続先を選ぶには「外部送信への同意」にチェックが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
+    "consent": "選んだ外部の接続先への「外部送信に同意します」にチェックが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
+    "keycleared_local": "ローカルの推論サーバーの URL を変えたため、保存済みの API キーを消しました（#44）。新しい接続先のキーが要る場合は入れ直してください。",
+    "keycleared_zai": "Z.ai の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
+    "keycleared_sakura": "さくらの AI Engine の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
 }
 
@@ -107,8 +111,9 @@ def _provider_card():
         <div class='row'>モデル {_model_select(pid, pid + '_model', db.get_setting(providers.pkey(pid, 'model'), '') or providers.default_model(pid))}</div>
         <div class='row'>2次修正用モデル {_model_select(pid, pid + '_revise_model', db.get_setting(providers.pkey(pid, 'revise_model'), ''), allow_same=True)}</div>
         {extra}
+        <div class='row'><label><input type='checkbox' name='{pid}_consent' value='1' {'checked' if providers.has_consent(pid) else ''}>
+        <b>{esc(spec['label'])}への外部送信に同意します</b>（{esc(spec['label'])}を選んで保存するときは必須。外すと同意を取り消します）</label></div>
         </fieldset>"""
-    consent_on = providers.is_external(chosen) and providers.has_consent(chosen)
     now = (f"<b style='color:#e86a6a'>{esc(providers.banner_text())}</b>"
            if providers.is_external(active) else "ローカル LLM（XeStrata）")
     return f"""
@@ -117,9 +122,17 @@ def _provider_card():
     <div class='row'>{radios}</div>
     <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
     {blocks}
-    <div class='row'><label><input type='checkbox' name='ext_consent' value='1' {'checked' if consent_on else ''}>
-    <b>外部送信に同意します</b>（外部の接続先を選んで保存するときは必須。外部の間は全ページ上部に「外部送信中」の帯が出ます）</label></div>
+    <p class='muted'>同意は接続先ごとに記録します（Z.ai に同意しても、さくらへの送信には別に同意が要ります）。外部の間は全ページ上部に「外部送信中」の帯が出ます。</p>
     </div>"""
+
+
+def _webhook_status():
+    """Webhook URL の状態だけを返す（URL そのものは出さない・#45）。"""
+    if db.get_setting("chat_webhook_url", ""):
+        return "設定済み"
+    if notify.ENV_WEBHOOK:
+        return "環境変数で設定済み"
+    return "未設定"
 
 
 def _test_card():
@@ -161,11 +174,12 @@ def settings_form(err: str = ""):
     ctx_opts = _ctx_opts(pipeline.ctx_window())
     ctx_rev_opts = _ctx_opts(pipeline.ctx_window_revise())
     err_html = ""
-    if err in SETTINGS_ERRORS:
-        # 保存できなかった項目があるので、送信時に控えた「保存しました」トーストは出さない
+    msgs = [SETTINGS_ERRORS[e] for e in dict.fromkeys((err or "").split(",")) if e in SETTINGS_ERRORS]
+    if msgs:
+        # 保存できなかった・消した項目があるので、送信時に控えた「保存しました」トーストは出さない
         err_html = ("<script>try{sessionStorage.removeItem('nh:toast')}catch(e){}</script>"
                     "<div class='card' style='border-color:#c0392b;color:#e86a6a;font-weight:bold'>"
-                    f"{esc(SETTINGS_ERRORS[err])}</div>")
+                    + "<br>".join(esc(m) for m in msgs) + "</div>")
     body = err_html + f"""
     <script>window.HAlloc=window.HAlloc||function(){{}};window.HCheck=window.HCheck||function(){{}};window.HRev=window.HRev||function(){{}};</script>
     <form method='post' action='/settings' data-toast='設定を保存しました'>
@@ -175,7 +189,8 @@ def settings_form(err: str = ""):
     <div class='row'>接続先URL（XeStrata の OpenAI 互換API）<input type='text' name='strata_base_url' value="{esc(cur_url)}" placeholder='http://192.168.1.10:8080'></div>
     <div class='row'>APIキー（{'設定済み' if has_key else '未設定'}／空欄なら変更しません。LAN 内でキー不要な場合は空のままでOK）<input type='password' name='strata_api_key' value=''></div>
     <div class='row'>2次修正モデルの目印（ロード中モデルIDに含まれる文字列。空欄なら「1次出力と違うモデルへの変更」で判定）<input type='text' name='revise_model_hint' value="{esc(db.get_setting('revise_model_hint', ''))}" placeholder='例：q4'></div>
-    <div class='row'>Synology Chat Webhook URL（空欄なら通知はコンテナのログのみ）<input type='text' name='chat_webhook_url' value="{esc(db.get_setting('chat_webhook_url', ''))}"></div>
+    <div class='row'>Synology Chat Webhook URL（{_webhook_status()}／空欄なら変更しません。URL には通知用のトークンが含まれるため、画面に再表示せず、バックアップにも含めません。未設定なら通知はコンテナのログのみ）<input type='password' name='chat_webhook_url' value='' autocomplete='off'>
+    <label><input type='checkbox' name='chat_webhook_clear' value='1'> 保存済みの URL を消す</label></div>
     </div>
     <div class='card'><h2>モデル / 生成パラメータ</h2>
     <p style='color:#e5484d;font-weight:bold;margin:.3em 0'>※ 値を変更しても、保存を押すまで変更されません（画面の数値はプレビューです）。</p>
@@ -281,7 +296,7 @@ def settings_form(err: str = ""):
     <div class='card'><h2>データのバックアップ／復元</h2>
     <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
     ボリュームを引き継げばデータはそのまま残ります。別の環境へ移す場合や、ボリュームごと作り直す場合に備えて、
-    データ一式を zip でバックアップ／復元できます。API キーはバックアップに含めません（復元時は今のキーを引き継ぎます）。</p>
+    データ一式を zip でバックアップ／復元できます。API キーと Webhook URL はバックアップに含めません（復元時は今の値を引き継ぎます）。</p>
     <div class='row'><a href='/backup'><button>バックアップをダウンロード（zip）</button></a></div>
     <form method='post' action='/restore' enctype='multipart/form-data'>
     <div class='row'>バックアップ zip<input type='file' name='file' accept='.zip' required></div>
@@ -312,7 +327,9 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   parser_retry: str = Form(""),
                   llm_retry_max: str = Form(""), llm_retry_wait_1: str = Form(""),
                   llm_retry_wait_2: str = Form(""),
-                  llm_provider: str = Form(""), ext_consent: str = Form(""),
+                  llm_provider: str = Form(""),
+                  zai_consent: str = Form(""), sakura_consent: str = Form(""),
+                  chat_webhook_clear: str = Form(""),
                   zai_base_url: str = Form(""), zai_api_key: str = Form(""),
                   zai_model: str = Form(""), zai_model_custom: str = Form(""),
                   zai_revise_model: str = Form(""), zai_revise_model_custom: str = Form(""),
@@ -321,17 +338,28 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
                   sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
                   sakura_plan: str = Form("")):
-    err = _save_providers(llm_provider, ext_consent, {
+    errs = _save_providers(llm_provider, {"zai": zai_consent, "sakura": sakura_consent}, {
         "zai": (zai_base_url, zai_api_key, zai_model, zai_model_custom,
                 zai_revise_model, zai_revise_model_custom),
         "sakura": (sakura_base_url, sakura_api_key, sakura_model, sakura_model_custom,
                    sakura_revise_model, sakura_revise_model_custom),
     }, zai_thinking, sakura_plan)
+    # #44：URL を変えたのにキーを入れ直していなければ、保存済みのキーを消す
+    # （キーを再表示しない設計を、URL の書き換えで回り込ませない）
+    old_local = llm.base_url()
+    new_local = (strata_base_url.strip() or llm.ENV_BASE_URL).rstrip("/")
     db.set_setting("strata_base_url", strata_base_url.strip())
     if strata_api_key.strip():
         db.set_setting("strata_api_key", strata_api_key.strip())
+    elif new_local != old_local and db.get_setting("strata_api_key", ""):
+        db.set_setting("strata_api_key", "")
+        errs.append("keycleared_local")
     db.set_setting("revise_model_hint", revise_model_hint.strip())
-    db.set_setting("chat_webhook_url", chat_webhook_url.strip())
+    # #45：Webhook URL は API キーと同じ扱い（空欄なら変えない・消すのは明示の操作）
+    if chat_webhook_url.strip():
+        db.set_setting("chat_webhook_url", chat_webhook_url.strip())
+    elif chat_webhook_clear == "1":
+        db.set_setting("chat_webhook_url", "")
     db.set_setting("web_search_enabled", "1" if web_search_enabled == "1" else "0")
     db.set_setting("show_fanfic_button", "1" if show_fanfic_button == "1" else "0")
     db.set_setting("design_no_truncate", "1" if design_no_truncate == "1" else "0")
@@ -366,6 +394,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                 db.set_setting(key, val)
             except ValueError:
                 pass
+    err = ",".join(dict.fromkeys(errs))
     return RedirectResponse("/settings" + (f"?err={err}" if err else ""), status_code=303)
 
 
@@ -376,40 +405,42 @@ def _pick_model(sel, custom):
     return (sel or "").strip()[:100]
 
 
-def _save_providers(choice, consent, fields, zai_thinking, sakura_plan):
-    """接続先の設定を保存する。戻り値は画面に出すエラーの種類（なければ ""）。
+def _save_providers(choice, consents, fields, zai_thinking, sakura_plan):
+    """接続先の設定を保存する。戻り値は画面に出すエラー・お知らせの種類のリスト。
 
     フォームに接続先の欄が無い送信（旧い画面・テスト）では何も変えない。
-    外部を選んだときは同意チェックが必須で、無ければローカルのままにする。
+    同意は接続先ごとに記録し（#48）、選んだ外部の接続先に同意が無ければローカルのままにする。
+    URL を変えたのに同じ送信でキーを入れ直していなければ、保存済みのキーを消す（#44）。
     """
     if not choice:
-        return ""
-    err = ""
+        return []
+    errs = []
     for pid, (url, key, model, model_c, rev, rev_c) in fields.items():
         url = url.strip()
+        before = providers.base_url(pid)  # 実際に使う URL（空欄なら既定値・末尾 / なし）
         if not url or url.startswith("https://"):
             db.set_setting(providers.pkey(pid, "base_url"), url.rstrip("/"))
         else:
-            err = "url"
+            errs.append("url")
         if key.strip():
             db.set_setting(providers.pkey(pid, "api_key"), key.strip())
+        elif providers.base_url(pid) != before and providers.api_key(pid):
+            db.set_setting(providers.pkey(pid, "api_key"), "")
+            errs.append(f"keycleared_{pid}")
         m = _pick_model(model, model_c)
         if m:
             db.set_setting(providers.pkey(pid, "model"), m)
         db.set_setting(providers.pkey(pid, "revise_model"), _pick_model(rev, rev_c))
+        db.set_setting(providers.pkey(pid, "consent"), "1" if consents.get(pid) == "1" else "0")
     db.set_setting(providers.pkey("zai", "thinking"), "1" if zai_thinking == "1" else "0")
     db.set_setting(providers.pkey("sakura", "plan"), "free" if sakura_plan == "free" else "paid")
     if choice not in providers.PROVIDERS or not providers.PROVIDERS[choice].get("selectable"):
         choice = "local"
-    if providers.is_external(choice):
-        if consent == "1":
-            db.set_setting(providers.pkey(choice, "consent"), "1")
-        else:
-            db.set_setting(providers.pkey(choice, "consent"), "0")
-            choice = "local"
-            err = "consent"
+    if providers.is_external(choice) and not providers.has_consent(choice):
+        choice = "local"
+        errs.append("consent")
     db.set_setting("llm_provider", choice)
-    return err
+    return errs
 
 
 def _connection_test(pid):
@@ -468,8 +499,12 @@ def _snapshot_db(dest):
         src.close()
 
 
+# バックアップに含めない秘密の設定（#41 仕様31：API キー、#45：Webhook URL）
+_SECRET_WHERE = "(key LIKE '%api_key' OR key = 'chat_webhook_url')"
+
+
 def _strip_api_keys(path):
-    """バックアップ用スナップショットから API キーを消す（#41 仕様31）。
+    """バックアップ用スナップショットから API キーと Webhook URL を消す（#41 仕様31・#45）。
 
     本番の DB には触らない。DELETE だけでは空きページに値が残るため、
     VACUUM で作り直して生バイト列からも消す（ジャーナルも残さない）。
@@ -477,7 +512,7 @@ def _strip_api_keys(path):
     conn = sqlite3.connect(path)
     try:
         conn.execute("PRAGMA journal_mode=DELETE")
-        conn.execute("DELETE FROM settings WHERE key LIKE '%api_key'")
+        conn.execute(f"DELETE FROM settings WHERE {_SECRET_WHERE}")
         conn.commit()
         conn.execute("VACUUM")
     finally:
@@ -485,12 +520,12 @@ def _strip_api_keys(path):
 
 
 def _current_api_keys():
-    """置き換え前の DB にある API キー（復元後に引き継ぐため・#41 仕様32）。"""
+    """置き換え前の DB にある API キーと Webhook URL（復元後に引き継ぐため・#41 仕様32・#45）。"""
     try:
         conn = sqlite3.connect(db.DB_PATH, timeout=30)
         try:
-            return conn.execute("SELECT key, value FROM settings "
-                                "WHERE key LIKE '%api_key' AND value != ''").fetchall()
+            return conn.execute(f"SELECT key, value FROM settings "
+                                f"WHERE {_SECRET_WHERE} AND value != ''").fetchall()
         finally:
             conn.close()
     except Exception:
