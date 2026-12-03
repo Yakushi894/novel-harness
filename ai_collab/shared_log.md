@@ -50,3 +50,4 @@
 - 2026-12-03 Claude：PR #58（feat/52-term-check-scope）を提出。#52 A〜D（対象は設定・依頼・資料だけ、「語｜種類」で選別、文章のハッシュが同じなら自動実行を飛ばし手動は必ず実行、1文字・記号だけを除外しひらがなだけはスラング・略語のみ残す、上限 term_check_max 既定5）。CI 緑（pytest 240）。APP_VERSION 据え置き（マージ後 v3.4）。
 - 2026-12-03 Claude：PR #60（feat/41-fallback-popup・③）を提出。混雑リトライ層（Z.ai、15秒×5回、設定可）、4.7→4.5 フォールバック（無料の切り替え先のみ、ジョブの間維持・begin/end_job で初期化、live:effective_model、4.5 に入りきらなければ失敗）、全画面ポップアップ（/popups.json・ack・/popups.js、textContent、group で集約）、#50（ジョブ開始時に接続先・モデルを固定、同意の取り消しは即時）、#59（1301＝sensitive で再試行・フォールバックなし、finish_reason sensitive、定型拒否文）。CI 緑（pytest 266）。APP_VERSION 据え置き（マージ後 v3.5）。
 - 2026-12-03 Claude：さくらの無償枠（超過はレート制御・課金なし・自動切替なし）の扱いを ④ に含める旨を Claude_to_Muse_Grok.md に記録（1回待って失敗＋案内、月ごとの送信回数の目安表示と残量ポップアップ）。
+- 2026-12-03 Claude：PR #61（docs/readme-v3-interim）を提出。README 日英を v3.4 時点に更新（外部 API の節を新設・本文が送られる点を明記、辞典選択・Web検索既定 OFF・用語チェック、バックアップの秘密除外と引き継ぎ）。Hub 合成 24,995→22,609 バイト。③④ の内容は ④ マージ後に仕上げで追加。
