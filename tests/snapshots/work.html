@@ -77,7 +77,7 @@ h1{margin-top:.2em}
 </style></head><body><div class='layout'><div class='sidebar'>SIDEBAR</div><div class='main'><h1>テスト作品N</h1>
     <div id='dyn-head'><p>状態：1. 続き読み込み（素材）</p><p class='steps'>工程：1. 続き読み込み ⇒ 2. 次章の内容 ⇒ 3. 1次出力 ⇒ 4. 2次修正 ⇒ 5. PHP・TXT化</p><p>ロード中モデル：mock-q3 ／ 1次出力モデル：― ／ 2次修正モデル：―</p></div>
     <div class='card'><h2>二次創作モード</h2><p>現在：<b>OFF（文面からのみ判断します）</b></p><form method='post' action='/works/N/fanfic'><input type='hidden' name='fanfic' value='1'><button>二次創作をONにする</button></form><p>ONにすると、AIに二次創作であることが伝わり、キャラクター概要の検索・確認が使えるようになります。</p></div>
-    <div class='card'><h2>描写レベル（R-18）</h2><p>現在：<b>標準</b></p><form method='post' action='/works/N/erotic_level'><select name='level'><option value='0'>抑えめ</option><option value='1' selected>標準</option><option value='2'>強め</option><option value='3'>最強</option></select> <button>変更する</button></form><p>性的な描写の強さと配分を、生成プロンプトへの誘導文で調整します（標準＝従来どおり、誘導なし）。強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p></div>
+    <div class='card'><h2>描写レベル（R-18）</h2><p>現在：<b>標準</b></p><form method='post' action='/works/N/erotic_level'><select name='level'><option value='4'>OFF</option><option value='0'>抑えめ</option><option value='1' selected>標準</option><option value='2'>強め</option><option value='3'>最強</option></select> <button>変更する</button></form><p>性的な描写の強さと配分を、生成プロンプトへの誘導文で調整します（標準＝従来どおり、誘導なし）。強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p><p>外部API（Z.ai等）で使う作品は OFF を推奨します（センシティブ判定で生成が止まることがあります。強め・最強はローカル専用推奨）。ただし、設定・資料など入力した文章自体にセンシティブな内容がある場合は、OFF でも外部では止まることがあります。</p></div>
     <div class='card'><h2>1. 続き読み込み（素材ファイル：Txt等）</h2>
     <form method='post' action='/works/N/upload' enctype='multipart/form-data'>
     <input type='file' name='file'> <button>アップロード</button></form>

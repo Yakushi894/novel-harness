@@ -22,7 +22,7 @@ def chapter_erotic_level(chapter_id: int, level: int = Form(-1)):
         db.run("UPDATE chapters SET erotic_level=NULL WHERE id=?", (chapter_id,))
     else:
         db.run("UPDATE chapters SET erotic_level=? WHERE id=?",
-               (max(0, min(3, level)), chapter_id))
+               (max(0, min(4, level)), chapter_id))
     return RedirectResponse(f"/chapters/{chapter_id}", status_code=303)
 
 

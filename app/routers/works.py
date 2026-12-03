@@ -145,7 +145,10 @@ def work_detail(work_id: int):
         f"<form method='post' action='/works/{w['id']}/erotic_level'>"
         f"<select name='level'>{er_opts}</select> <button>変更する</button></form>"
         "<p>性的な描写の強さと配分を、生成プロンプトへの誘導文で調整します（標準＝従来どおり、誘導なし）。"
-        "強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p></div>")
+        "強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p>"
+        "<p>外部API（Z.ai等）で使う作品は OFF を推奨します（センシティブ判定で生成が止まることがあります。"
+        "強め・最強はローカル専用推奨）。ただし、設定・資料など入力した文章自体にセンシティブな内容が"
+        "ある場合は、OFF でも外部では止まることがあります。</p></div>")
 
     search_html = ""
     if pipeline.web_search_on(w):
@@ -472,7 +475,7 @@ def work_websearch(work_id: int, web_search: int = Form(0)):
 @router.post("/works/{work_id}/erotic_level")
 def work_erotic_level(work_id: int, level: int = Form(1)):
     db.run("UPDATE works SET erotic_level=?, updated_at=? WHERE id=?",
-           (max(0, min(3, level)), db.now(), work_id))
+           (max(0, min(4, level)), db.now(), work_id))
     return RedirectResponse(f"/works/{work_id}", status_code=303)
 
 
