@@ -83,8 +83,8 @@ def _current_db_bytes(edit=None):
     "works/test-1/../../evil.txt",
     "works/./x.txt",
     "works//x.txt",
+    "works/a//b.txt",
     "works\\..\\evil.txt",
-    "works/only-one-part",
     "evil.txt",
     "/etc/evil.txt",
 ])
@@ -98,16 +98,6 @@ def test_bad_entry_aborts_before_db_is_replaced(bad):
     assert "不正なパス" in r.text
     assert db.get_setting("restore_marker") == "before"  # DB は置き換えていない
     assert not os.path.exists(os.path.join(pipeline.WORKS_DIR, "test-ok", "a.txt"))
-
-
-def test_invalid_slug_files_are_skipped_with_warning():
-    data = _zip([("harness.db", _current_db_bytes()),
-                 ("works/日本語の作品/a.txt", b"x"), ("works/valid-slug-40/b.txt", b"y")])
-    r = _restore(data)
-    assert r.status_code == 200
-    assert "作品フォルダ名が不正なファイル 1 件" in r.text
-    assert os.path.exists(os.path.join(pipeline.WORKS_DIR, "valid-slug-40", "b.txt"))
-    assert not os.path.exists(os.path.join(pipeline.WORKS_DIR, "日本語の作品"))
 
 
 def test_symlink_in_works_is_not_followed():

@@ -622,7 +622,7 @@ def _restore_name_problem(name):
     if not name.startswith("works/"):
         return "harness.db と works/ 以外のファイル"
     parts = name[len("works/"):].split("/")
-    if len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+    if any(p in ("", ".", "..") for p in parts):
         return "作品フォルダの外を指す、または形の崩れたパス"
     return None
 
@@ -703,7 +703,6 @@ async def restore_upload(file: UploadFile = File(...)):
             restored_db = False
             carry_keys = []
             pre_state = None
-            skipped_slug = 0      # 作品フォルダ名が不正で書き戻さなかったファイル（#40）
             blocked_files = []    # 作品フォルダの外へ書く恐れがあり止めたファイル（#40）
             restored_files = 0
             failed_files = []  # 書き戻せなかった works/ 配下のファイル（#37）
@@ -765,11 +764,6 @@ async def restore_upload(file: UploadFile = File(...)):
                     if not name.startswith("works/"):
                         continue
                     rel = name[len("works/"):]
-                    if not pipeline.valid_slug(rel.split("/", 1)[0]):
-                        # 不正な作品フォルダ名（旧い版のデータ等）：作品フォルダの外へは
-                        # 出ないが、アプリからは使えないため書き戻さずに件数だけ知らせる
-                        skipped_slug += 1
-                        continue
                     base = os.path.abspath(pipeline.WORKS_DIR)
                     target = os.path.abspath(os.path.join(base, rel))
                     # 既存のシンボリックリンクをたどって外へ書かない（#40）：途中のフォルダを
@@ -843,9 +837,6 @@ async def restore_upload(file: UploadFile = File(...)):
         warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：接続先の選択と外部送信の同意は、"
                  "バックアップの値ではなく復元前の設定のままにしました。"
                  "外部の接続先を使う場合は、設定画面で選び直して同意してください。</p>")
-    if skipped_slug:
-        warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダ名が不正なファイル "
-                 f"{skipped_slug} 件は書き戻しませんでした（アプリからは使えない名前のため）。</p>")
     if blocked_files:
         sample_b = "、".join(esc(n) for n in blocked_files[:5])
         warn += ("<p style='color:#b03a3a;font-weight:bold'>注意：作品フォルダの外へ書く恐れがあるため、"
