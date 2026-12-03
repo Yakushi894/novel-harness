@@ -12,7 +12,7 @@ import db
 import llm
 import pipeline
 from jobs_meta import CHAPTER_JOB_LABELS, JOB_LABELS
-from ui.layout import (_ch_status_html, _loaded_model_html, _phase_text,
+from ui.layout import (_ch_status_html, _loaded_model_html, _phase_text, model_caption_html,
                        _short_title, esc, fmt_dur)
 
 
@@ -405,7 +405,7 @@ def _work_head_html(w) -> str:
     revise_model = db.get_setting(f"work:{w['id']}:revise_model", "")
     return (f"<p>状態：{esc(STAGE_LABEL.get(_display_stage(w), _display_stage(w)))}</p>"
             f"<p class='steps'>工程：{' ⇒ '.join(FLOW_STEPS)}</p>"
-            f"<p>ロード中モデル：{_loaded_model_html()}"
+            f"<p>{model_caption_html()}"
             f" ／ 1次出力モデル：{esc(draft_model) or '―'} ／ 2次修正モデル：{esc(revise_model) or '―'}</p>")
 
 

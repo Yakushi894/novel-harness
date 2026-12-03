@@ -67,6 +67,18 @@ def _loaded_model_html() -> str:
     return esc(m)
 
 
+def model_caption_html() -> str:
+    """「ロード中モデル：…」の表示。外部の接続先を使っている間は「使用モデル：…」にする
+    （外部にはモデルを「ロード」する考え方が無いため・#46）。ローカルは従来どおり。"""
+    try:
+        pid = providers.active_provider_id()
+        if providers.is_external(pid):
+            return "使用モデル：" + esc(providers.model_label(pid, providers.model(pid)))
+    except Exception:
+        pass
+    return "ロード中モデル：" + _loaded_model_html()
+
+
 def _age_text(age: int) -> str:
     if age < 120:
         return f"{age}秒前"
@@ -204,7 +216,7 @@ def sidebar(current_id=None, chapters=None) -> str:
         "<div class='side-sec'>ワークスペース</div>"
         + (items or "<div class='ws-item'>まだありません</div>")
         + "<div class='side-foot'>"
-        f"<div>ロード中モデル：{_loaded_model_html()}</div>"
+        f"<div>{model_caption_html()}</div>"
         + f"<div id='dyn-side'>{_sidebar_status()}</div>"
         + "<div style='margin-top:.4em'><a href='/glossary'>📖 用語DB</a> ｜ <a href='/settings'>⚙ 設定</a></div>"
         "</div></div>")

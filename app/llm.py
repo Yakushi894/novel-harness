@@ -530,6 +530,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                 if "application/json" in (r.headers.get("content-type") or ""):
                     # ストリーム指定を無視して一括 JSON が返ってきた場合はそのまま使う
                     j = json.loads(r.read().decode("utf-8"))
+                    if strict:
+                        _raise_if_external_error(j)
                     return j
                 for line in r.iter_lines():
                     if not line or not line.startswith("data:"):
@@ -542,6 +544,9 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                     except ValueError:
                         continue
                     chunks += 1
+                    if strict and chunk.get("error"):
+                        # 受け付けた後の失敗をストリーム内で返す接続先がある（#47）
+                        raise _external_error_from(200, chunk.get("error"))
                     if chunk.get("usage"):
                         usage = chunk["usage"]
                     if chunk.get("timings"):
@@ -770,16 +775,33 @@ class ExternalAPIError(RuntimeError):
 
 def _external_error(status, raw, where=None):
     """200 以外の応答本文から ExternalAPIError を作る（where は接続先名。省略時は使用中の接続先）。"""
-    code = msg = None
+    err = None
     try:
         err = json.loads((raw or b"").decode("utf-8", "replace")).get("error")
-        if isinstance(err, dict):
-            code = err.get("code")
-            msg = err.get("message")
-        elif isinstance(err, str):
-            msg = err
     except (ValueError, AttributeError):
         pass
+    return _external_error_from(status, err, where=where)
+
+
+def _raise_if_external_error(j):
+    """200 で返った一括 JSON の検査（#47）：error があれば分類して投げ、
+    choices が無ければ ExternalAPIError(other, 200) にする（KeyError で落とさない）。"""
+    if not isinstance(j, dict):
+        raise ExternalAPIError("other", 200, None, "応答の形式が想定外でした")
+    if j.get("error"):
+        raise _external_error_from(200, j.get("error"))
+    if not j.get("choices"):
+        raise ExternalAPIError("other", 200, None, "応答に choices がありませんでした")
+
+
+def _external_error_from(status, err, where=None):
+    """error オブジェクト（dict か文字列）と HTTP ステータスから ExternalAPIError を作る。"""
+    code = msg = None
+    if isinstance(err, dict):
+        code = err.get("code")
+        msg = err.get("message")
+    elif isinstance(err, str):
+        msg = err
     code = str(code) if code not in (None, "") else None
     if status == 429:
         # 業務コードで利用上限と分かるもの以外は混雑扱い（読めない 429 も含める。Phase 0）
@@ -797,6 +819,18 @@ def _external_error(status, raw, where=None):
     else:
         kind = "other"
     return ExternalAPIError(kind, status, code, msg or "", where=where)
+
+
+class EmptyBodyError(RuntimeError):
+    """本文系の呼び出しで本文が空だった（#47・オーナー判断で外部・ローカル共通）。"""
+
+
+def _check_empty_body(content):
+    """本文系（body=True）の呼び出しで本文が空なら失敗させる（空の章を完成扱いにしない）。
+    空白だけも空とみなす。短くても中身があれば通す。"""
+    if _BODY_CALL.get() and not (content or "").strip():
+        raise EmptyBodyError("モデルが本文を返しませんでした（本文が空でした）。"
+                             "空の章は完成扱いにしません。工程を再実行してください")
 
 
 class OutputTruncatedError(RuntimeError):
@@ -927,6 +961,7 @@ def _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
     LAST_THINKING.set(think)
     _check_loops(content, think)
     _check_truncation(j, content, phase)
+    _check_empty_body(content)
     if progress:
         try:
             progress(content, think)
@@ -997,6 +1032,7 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
     content, think = _split_thinking(j["choices"][0]["message"])
     LAST_THINKING.set(think)
     _check_loops(content, think)
+    _check_empty_body(content)
     if progress:
         try:
             progress(content, think)

@@ -790,20 +790,23 @@ def ensure_min_chars(job, work, ch, body, progress=None):
         rounds += 1
         need = target - len(body)
         base_snapshot = body
-        extra = llm.chat(
-            "auto", prompts.CONTINUE_SYSTEM + sys_note(work),
-            prompts.CONTINUE_USER.format(
-                settings=settings_text(work),
-                outlines=outlines_text(work),
-                summaries=summaries_text(work, ch["number"]),
-                forbidden=forbidden_scope_text(work, ch),
-                tail=body[-2500:],
-                current=len(body), target=target,
-                need=need, round_min=min(need, 3000)),
-            max_tokens=body_max_tokens(),
-            temperature=temperature(),
-            progress=(lambda c, t, _b=base_snapshot: progress(_b + (c or ""), t))
-            if progress else None, body=True, phase=f"第{ch['number']}章 本文を書き足し中")
+        try:
+            extra = llm.chat(
+                "auto", prompts.CONTINUE_SYSTEM + sys_note(work),
+                prompts.CONTINUE_USER.format(
+                    settings=settings_text(work),
+                    outlines=outlines_text(work),
+                    summaries=summaries_text(work, ch["number"]),
+                    forbidden=forbidden_scope_text(work, ch),
+                    tail=body[-2500:],
+                    current=len(body), target=target,
+                    need=need, round_min=min(need, 3000)),
+                max_tokens=body_max_tokens(),
+                temperature=temperature(),
+                progress=(lambda c, t, _b=base_snapshot: progress(_b + (c or ""), t))
+                if progress else None, body=True, phase=f"第{ch['number']}章 本文を書き足し中")
+        except llm.EmptyBodyError:
+            extra = ""  # 書き足しが空：進まなかった回として数える（失敗にはしない・#47）
         extra = (extra or "").strip()
         if extra:
             body = body.rstrip() + "\n" + extra
