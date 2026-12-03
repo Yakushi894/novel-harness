@@ -152,7 +152,7 @@ def work_detail(work_id: int):
             "<input type='hidden' name='mode' value='word'>"
             "<div class='row'>単語・新語・造語<input type='text' name='term' required></div>"
             "<button>意味を検索して用語メモを作成</button></form>"
-            "<p>モデルが知らない単語の意味を日本語 Wiktionary / Wikipedia / Web から調べ、用語メモとして生成に反映します。"
+            "<p>モデルが知らない単語の意味を、設定画面で選んだ辞典（Wiktionary・Wikipedia・ピクシブ百科事典・ニコニコ大百科・Web）から調べ、用語メモとして生成に反映します。"
             "外部へ送るのは検索語だけで、原稿本文は送りません。</p>"
             f"<form method='post' action='/works/{w['id']}/jobs'>"
             "<input type='hidden' name='kind' value='term_check'>"

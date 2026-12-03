@@ -87,7 +87,7 @@ h1{margin-top:.2em}
     </div>
     
     
-    <div class='card'><h2>Web検索（用語・キャラクター）</h2><form method='post' action='/works/N/search'><input type='hidden' name='mode' value='word'><div class='row'>単語・新語・造語<input type='text' name='term' required></div><button>意味を検索して用語メモを作成</button></form><p>モデルが知らない単語の意味を日本語 Wiktionary / Wikipedia / Web から調べ、用語メモとして生成に反映します。外部へ送るのは検索語だけで、原稿本文は送りません。</p><form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='term_check'><button>用語チェックを実行（モデルが知らない単語を自動で調べる）</button></form><p>素材や本文に出てきた未知の単語をモデルに指摘させ、用語DBにあれば再検索せず、なければ検索して用語DBに追加します。概要生成と1次出力の前にも自動で実行されます。</p></div>
+    <div class='card'><h2>Web検索（用語・キャラクター）</h2><form method='post' action='/works/N/search'><input type='hidden' name='mode' value='word'><div class='row'>単語・新語・造語<input type='text' name='term' required></div><button>意味を検索して用語メモを作成</button></form><p>モデルが知らない単語の意味を、設定画面で選んだ辞典（Wiktionary・Wikipedia・ピクシブ百科事典・ニコニコ大百科・Web）から調べ、用語メモとして生成に反映します。外部へ送るのは検索語だけで、原稿本文は送りません。</p><form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='term_check'><button>用語チェックを実行（モデルが知らない単語を自動で調べる）</button></form><p>素材や本文に出てきた未知の単語をモデルに指摘させ、用語DBにあれば再検索せず、なければ検索して用語DBに追加します。概要生成と1次出力の前にも自動で実行されます。</p></div>
     <div class='card'><h2>現在の作業・お知らせ</h2><div id='dyn-current'><p>まだ工程は実行されていません。</p></div></div>
     <div class='card'><h2>工程の実行</h2>
     <p>モード：<b>切替モード（1次出力→モデル切替→2次修正）</b>（作品情報で変更できます）</p>
