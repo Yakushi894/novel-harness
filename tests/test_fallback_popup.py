@@ -74,10 +74,14 @@ def test_quota_is_not_retried(monkeypatch, code, kind):
 
 def test_sakura_has_no_congestion_layer(monkeypatch):
     _use("sakura")
+    # 従量課金プラン（課金の上限つき）では、混雑層も無償プランの待機も掛からない（④）
+    db.set_setting("prov:sakura:plan", "paid")
+    db.set_setting("prov:sakura:limit_calls", "10")
+    db.set_setting("prov:sakura:limit_out_tokens", "100000")
     calls = _install(monkeypatch, [_busy("")])
     with pytest.raises(llm.ExternalAPIError):
         llm.chat("auto", "s", "u")
-    assert len(calls) == 1  # さくらの枠超過の扱いは ④（プラン連動）で決める
+    assert len(calls) == 1
 
 
 # --- フォールバック -------------------------------------------------------

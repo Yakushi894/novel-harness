@@ -524,7 +524,7 @@ def _check_loops(content, think):
 
 
 def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
-                    url=None, headers=None, strict=False):
+                    url=None, headers=None, strict=False, meter=None):
     """ストリーミング受信。戻り値は応答 JSON 相当の dict（message を組み立て済み）。
 
     生成中に一定量（200字）たまるたびループ検査と進捗通知（progress）をし、
@@ -537,6 +537,9 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
     最初のチャンク前のタイムアウトは混雑（kind="congestion"）として扱う。
     timeout_s は無通信の上限（httpx の read タイムアウト）として使う。
     url／headers を省略したらローカルの URL・ヘッダ（従来どおり）。
+    meter（dict）を渡すと、受信した本文＋思考の文字数（"chars"）と usage（"usage"）を
+    受信のたびに書き込む。どの終わり方（成功・切断・ループ検出・停止）でも、
+    呼び出し側が受信量を数えられるようにするため（#41 ④ 課金ガード）。
     """
     body = dict(payload)
     body["stream"] = True
@@ -584,6 +587,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                         raise _external_error_from(200, chunk.get("error"))
                     if chunk.get("usage"):
                         usage = chunk["usage"]
+                        if meter is not None:
+                            meter["usage"] = usage
                     if chunk.get("timings"):
                         timings = chunk["timings"]
                     choices = chunk.get("choices") or []
@@ -600,6 +605,8 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                     if t:
                         think_parts.append(t)
                         think_len += len(t)
+                    if meter is not None and (c or t):
+                        meter["chars"] = meter.get("chars", 0) + len(c) + len(t)
                     if (c or t) and not phase_gen:
                         # 最初のチャンクが届いた＝読み込み（プリフィル）完了、生成開始。
                         phase_gen = True
@@ -923,22 +930,84 @@ def _is_retryable_external(e):
     return _is_retryable(e)
 
 
+class BillingLimitError(RuntimeError):
+    """課金モデルの上限（呼び出し回数・出力トークン）に達した、または上限が未設定（#41 ④）。
+
+    送信の直前に投げる（HTTP は送らない）。混雑リトライ・通信断リトライ・フォールバックの
+    どれにも乗せない（ExternalAPIError でも httpx の例外でもないため、各層が拾わない）。
+    """
+
+
+# usage が取れないときの出力トークンの推定（課金ガード用。安全側＝多めに数える）：
+# 受信した本文＋思考の文字数 × 1.0 トークン／字。日本語は概ね1字1トークン以下、英字は
+# 1トークンに数字分入るため、文字数をそのままトークン数とみなせば実際より少なく数えない。
+# 既存の使用量表示（_report_usage）の 1.5字／トークンより多めに見積もる
+BILLING_CHARS_PER_TOKEN = 1.0
+
+
+def _billed_tokens(meter):
+    """1回の送信で消費した出力トークン（usage があればそれ、無ければ文字数から多めに推定）。"""
+    usage = meter.get("usage") or {}
+    try:
+        ct = int(usage.get("completion_tokens") or 0)
+    except (TypeError, ValueError):
+        ct = 0
+    est = int(meter.get("chars", 0) / BILLING_CHARS_PER_TOKEN + 0.999)
+    # usage が部分的・過少な場合に備え、推定と比べて多い方を取る（安全側）
+    return max(ct, est)
+
+
+def _billing_guard(pid, payload):
+    """送信直前の照合（統合仕様16）。課金モデルでなければ None を返す。
+
+    課金モデルなら、上限（回数・出力トークン）の未設定・到達を確かめ、超えていれば
+    BillingLimitError。送ってよければ max_tokens を残りトークンで頭打ちにする。
+    """
+    model = payload.get("model")
+    if not providers.is_billable(pid, model):
+        return None
+    label = providers.PROVIDERS[pid]["label"]
+    limits = providers.billing_limits(pid)
+    if not limits:
+        raise BillingLimitError(
+            f"{label} の課金モデル（{model}）は、課金の上限（呼び出し回数・出力トークン）が未設定のため"
+            "送信しませんでした。設定画面で上限を設定してください")
+    calls, tokens = providers.billing_usage(pid)
+    lim_calls, lim_tokens = limits
+    if calls >= lim_calls or tokens >= lim_tokens:
+        raise BillingLimitError(
+            f"{label} の課金の上限に達したため、送信を止めました（呼び出し {calls}/{lim_calls} 回、"
+            f"出力 {tokens:,}/{lim_tokens:,} トークン）。設定画面で上限を見直すか、使用量をリセットしてください")
+    left = lim_tokens - tokens
+    if int(payload.get("max_tokens") or 0) > left:
+        payload = dict(payload)
+        payload["max_tokens"] = max(1, left)  # 残りを超えて出力させない
+    return payload
+
+
 def _transport_external(payload, model, max_tokens, timeout_s, progress=None, phase=None):
-    """外部（Z.ai・さくら）との送受信（#41 PR ②・仕様33）。
+    """外部（Z.ai・さくら）との送受信（#41 PR ②・仕様33、④ 課金ガード）。
 
     ストリーミングのみ（一括受信への切り替えはしない）。通信断の再試行は
-    ローカルと同じ設定（回数・待ち秒）を使うが、混雑は再試行しない。
+    ローカルと同じ設定（回数・待ち秒）を使うが、混雑は再試行しない（③ の層で扱う）。
+    課金モデルでは、毎回の送信の直前に上限を照合し（再試行・フォールバックの送信も含む）、
+    送信した回数と出力トークンを積み上げる（#49）。通信断リトライは最大1回に絞る。
     """
     pid = providers.active_provider_id()
     url = providers.join_url(providers.base_url(pid), providers.PROVIDERS[pid]["chat_path"])
     headers = _external_headers(pid)
     idle = min(float(timeout_s), EXTERNAL_IDLE_TIMEOUT_S)
-    max_retries = retry_max()
+    billable = providers.is_billable(pid, payload.get("model"))
+    max_retries = min(retry_max(), 1) if billable else retry_max()
     attempt = 0
     while True:
+        send = _billing_guard(pid, payload) or payload
+        meter = {}
+        providers.count_send(pid, billable)
         try:
-            return _chat_streaming(payload, model, max_tokens, idle, progress=progress,
-                                   url=url, headers=headers, strict=True)
+            return _chat_streaming(send, model, send.get("max_tokens", max_tokens), idle,
+                                   progress=progress, url=url, headers=headers, strict=True,
+                                   meter=meter)
         except (JobCancelledError, LoopDetectedError):
             raise
         except Exception as e:
@@ -955,6 +1024,9 @@ def _transport_external(payload, model, max_tokens, timeout_s, progress=None, ph
             LAST_THINKING.set("")
             _phase_report("prefill")
             _wait_before_retry(wait_s)
+        finally:
+            if billable:
+                providers.add_billed_tokens(pid, _billed_tokens(meter))
 
 
 def _check_truncation(j, content, phase):
@@ -1039,6 +1111,8 @@ def _with_congestion_retry(pid, call, phase=None):
     設定の間隔（既定15秒）で最大回数（既定5回）まで再試行する。利用上限・残高・設定の誤り・
     入力過長・センシティブ（#59）は再試行しない。待機中も停止ボタンは効く。
     """
+    if providers.is_sakura_free(pid):
+        return _with_sakura_free_retry(pid, call, phase)
     if not providers.uses_congestion_layer(pid):
         return call()
     total = providers.congestion_retry_max(pid)
@@ -1055,6 +1129,31 @@ def _with_congestion_retry(pid, call, phase=None):
             LAST_THINKING.set("")
             _phase_report("wait")
             _wait_before_retry(wait_s)
+
+
+SAKURA_FREE_GUIDE = ("さくらの無償枠（月3,000リクエスト）を使い切ったか、レート制御中の可能性があります。"
+                     "無償プランでは課金されません。しばらく待つか、来月まで待ってから再実行してください")
+
+
+def _with_sakura_free_retry(pid, call, phase=None):
+    """さくらの無償プラン（統合仕様18）：429 は1回だけ待って再試行し、なお 429 なら
+    月の上限の案内つきで失敗させる（超過時の応答は公開情報に無いため決め打ちしない）。"""
+    try:
+        return call()
+    except ExternalAPIError as e:
+        if e.status != 429:
+            raise
+        wait_s = providers.congestion_wait(pid)
+        _notify(CONGESTION_NOTICE, 1, 1, wait_s, e, phase)
+        LAST_THINKING.set("")
+        _phase_report("wait")
+        _wait_before_retry(wait_s)
+    try:
+        return call()
+    except ExternalAPIError as e:
+        if e.status != 429:
+            raise
+        raise ExternalAPIError("quota", 429, e.code, SAKURA_FREE_GUIDE) from e
 
 
 def _chat_external_once(pid, model, system, user, max_tokens, temperature, timeout_s,

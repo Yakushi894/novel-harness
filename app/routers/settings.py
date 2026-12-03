@@ -15,6 +15,7 @@ import db
 import llm
 import notify
 import pipeline
+import popups
 import providers
 import search
 from ui.helpers import (_num_row)
@@ -42,6 +43,7 @@ EXTERNAL_IDS = ("zai", "sakura")
 CUSTOM_MODEL = "__custom__"
 SETTINGS_ERRORS = {
     "sources": "「Web検索で調べる辞典」は1つ以上選んでください。辞典の選択は変更していません（ほかの設定は保存しました）。",
+    "limits": "課金モデルを使うには、その接続先の「課金の上限」（呼び出し回数・出力トークン）の両方が必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
     "consent": "選んだ外部の接続先への「外部送信に同意します」にチェックが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
     "keycleared_local": "ローカルの推論サーバーの URL を変えたため、保存済みの API キーを消しました（#44）。新しい接続先のキーが要る場合は入れ直してください。",
     "keycleared_zai": "Z.ai の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
@@ -122,6 +124,7 @@ def _provider_card():
         <div class='row'>モデル {_model_select(pid, pid + '_model', db.get_setting(providers.pkey(pid, 'model'), '') or providers.default_model(pid))}</div>
         <div class='row'>2次修正用モデル {_model_select(pid, pid + '_revise_model', db.get_setting(providers.pkey(pid, 'revise_model'), ''), allow_same=True)}</div>
         {extra}
+        {_limits_row(pid)}
         <div class='row'><label><input type='checkbox' name='{pid}_consent' value='1' {'checked' if providers.has_consent(pid) else ''}>
         <b>{esc(spec['label'])}への外部送信に同意します</b>（{esc(spec['label'])}を選んで保存するときは必須。外すと同意を取り消します）</label></div>
         </fieldset>"""
@@ -158,6 +161,39 @@ def _webhook_status():
     if notify.ENV_WEBHOOK:
         return "環境変数で設定済み"
     return "未設定"
+
+
+def _limits_row(pid):
+    """課金の上限の入力欄（#41 ④）。課金モデルを使う設定で保存するには両方とも必須。"""
+    lim = providers.billing_limits(pid)
+    lc, lt = (str(lim[0]), str(lim[1])) if lim else ("", "")
+    what = ("課金モデル（料金表で無料と確かめていないモデル・手入力のモデル）を使うとき" if pid == "zai"
+            else "従量課金プランで使うとき")
+    return ("<div class='row'>課金の上限（" + esc(what) + "は必須。どちらかに達したら送信を止めます）："
+            f"呼び出し回数 <input type='text' name='{pid}_limit_calls' value='{esc(lc)}' style='width:6em'> 回　"
+            f"出力トークン <input type='text' name='{pid}_limit_out_tokens' value='{esc(lt)}' style='width:9em'>"
+            "（使用量は下の「課金の使用量」で確認・リセットできます）</div>")
+
+
+def _usage_card():
+    """課金の使用量（送信した回数・出力トークン）とリセット、さくらの今月の送信回数（#41 ④）。"""
+    rows = ""
+    for pid in EXTERNAL_IDS:
+        calls, tokens = providers.billing_usage(pid)
+        lim = providers.billing_limits(pid)
+        lim_txt = f"（上限 {lim[0]:,} 回／{lim[1]:,} トークン）" if lim else "（上限：未設定）"
+        rows += (f"<p><b>{esc(providers.PROVIDERS[pid]['label'])}</b>：課金モデルへの送信 {calls:,} 回・"
+                 f"出力 {tokens:,} トークン{lim_txt} "
+                 f"<form method='post' action='/settings/usage/{pid}/reset' style='display:inline' "
+                 f"onsubmit=\"return confirm('{esc(providers.PROVIDERS[pid]['label'])} の課金の使用量を0に戻しますか？')\">"
+                 "<button>使用量をリセット</button></form></p>")
+    rows += (f"<p>さくらの AI Engine：今月の送信 {providers.sakura_month_calls():,}／"
+             f"{providers.SAKURA_FREE_MONTHLY:,}（無償枠の目安。アプリからの送信分だけを数えます。"
+             f"無償プランでは {providers.SAKURA_WARN_AT:,} 回でポップアップで知らせます）</p>")
+    return ("<div class='card'><h2>課金の使用量</h2>"
+            "<p class='muted'>課金モデルだけを数えます（無料モデル・ローカル・さくらの無償プランは数えません）。"
+            "再試行やフォールバックで送り直した分も1回と数え、出力トークンは応答の usage、"
+            "取れない場合は受信した文字数から多めに見積もります。</p>" + rows + "</div>")
 
 
 def _test_card():
@@ -319,6 +355,7 @@ def settings_form(err: str = ""):
       check();
     }})();
     </script>
+    {_usage_card()}
     {_test_card()}
     <div class='card'><h2>データのバックアップ／復元</h2>
     <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
@@ -365,6 +402,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   zai_revise_model: str = Form(""), zai_revise_model_custom: str = Form(""),
                   zai_thinking: str = Form(""),
                   zai_congestion_max: str = Form(""), zai_congestion_wait: str = Form(""),
+                  zai_limit_calls: str = Form(""), zai_limit_out_tokens: str = Form(""),
+                  sakura_limit_calls: str = Form(""), sakura_limit_out_tokens: str = Form(""),
                   sakura_base_url: str = Form(""), sakura_api_key: str = Form(""),
                   sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
                   sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
@@ -374,7 +413,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                 zai_revise_model, zai_revise_model_custom),
         "sakura": (sakura_base_url, sakura_api_key, sakura_model, sakura_model_custom,
                    sakura_revise_model, sakura_revise_model_custom),
-    }, zai_thinking, sakura_plan)
+    }, zai_thinking, sakura_plan, {"zai": (zai_limit_calls, zai_limit_out_tokens),
+                                   "sakura": (sakura_limit_calls, sakura_limit_out_tokens)})
     # 混雑時の再試行（#41 ③）。欄の無い旧い送信や数字以外では変えない
     for key, raw, lo, hi in (("congestion_max", zai_congestion_max, 0, 10),
                              ("congestion_wait", zai_congestion_wait, 1, 120)):
@@ -453,7 +493,31 @@ def _pick_model(sel, custom):
     return (sel or "").strip()[:100]
 
 
-def _save_providers(choice, consents, fields, zai_thinking, sakura_plan):
+def _billing_warning(pid):
+    """課金モデルを使う設定になったときの警告文（料金と上限）。"""
+    spec = providers.PROVIDERS[pid]
+    parts = []
+    for m in dict.fromkeys([providers.model(pid), providers.revise_model(pid)]):
+        if not providers.is_billable(pid, m):
+            continue
+        info = providers.find_model(pid, m)
+        if pid == "sakura":
+            price = "従量課金プラン（料金はさくらの料金表を確認してください）"
+        elif info and info.get("price"):
+            pin, pout = info["price"]
+            price = (f"100万トークンあたり 入力 ${pin:.2f}／出力 ${pout:.2f}"
+                     f"（料金確認日 {providers.PRICING_CHECKED_ON}）")
+        else:
+            price = "料金不明（カタログに無いモデルのため、課金の可能性があります）"
+        parts.append(f"・{m}：{price}")
+    lim = providers.billing_limits(pid)
+    lim_txt = (f"上限：呼び出し {lim[0]:,} 回・出力 {lim[1]:,} トークン（どちらかに達したら送信を止めます）"
+               if lim else "上限：未設定（設定するまで課金モデルでは送信しません）")
+    return (f"{spec['label']} の課金モデルを使う設定です。生成すると料金が発生します。\n"
+            + "\n".join(parts) + "\n" + lim_txt)
+
+
+def _save_providers(choice, consents, fields, zai_thinking, sakura_plan, limits=None):
     """接続先の設定を保存する。戻り値は画面に出すエラー・お知らせの種類のリスト。
 
     フォームに接続先の欄が無い送信（旧い画面・テスト）では何も変えない。
@@ -463,6 +527,20 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan):
     if not choice:
         return []
     errs = []
+    prev_use = (providers.active_provider_id(),)  # 保存前の「使う設定」（警告を積み増さないため）
+    if providers.is_external(prev_use[0]):
+        prev_use += (providers.model(prev_use[0]), providers.revise_model(prev_use[0]))
+    # さくらの「（無料）」と課金ガードはプランで決まるので、モデルの判定より先に保存する
+    db.set_setting(providers.pkey("sakura", "plan"), "free" if sakura_plan == "free" else "paid")
+    for pid, (lc, lt) in (limits or {}).items():
+        # 課金の上限（#41 ④）。空欄・数字以外・0以下は変えない
+        for key, raw in (("limit_calls", lc), ("limit_out_tokens", lt)):
+            try:
+                v = int((raw or "").strip())
+            except ValueError:
+                continue
+            if v > 0:
+                db.set_setting(providers.pkey(pid, key), str(v))
     for pid, (url, key, model, model_c, rev, rev_c) in fields.items():
         url = url.strip()
         before = providers.base_url(pid)  # 実際に使う URL（空欄なら既定値・末尾 / なし）
@@ -481,12 +559,25 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan):
         db.set_setting(providers.pkey(pid, "revise_model"), _pick_model(rev, rev_c))
         db.set_setting(providers.pkey(pid, "consent"), "1" if consents.get(pid) == "1" else "0")
     db.set_setting(providers.pkey("zai", "thinking"), "1" if zai_thinking == "1" else "0")
-    db.set_setting(providers.pkey("sakura", "plan"), "free" if sakura_plan == "free" else "paid")
     if choice not in providers.PROVIDERS or not providers.PROVIDERS[choice].get("selectable"):
         choice = "local"
     if providers.is_external(choice) and not providers.has_consent(choice):
         choice = "local"
         errs.append("consent")
+    if providers.is_external(choice):
+        billable = [m for m in (providers.model(choice), providers.revise_model(choice))
+                    if providers.is_billable(choice, m)]
+        if billable and not providers.billing_limits(choice):
+            # 課金モデルを使う設定で上限が未設定なら、その接続先には切り替えない（統合仕様15）
+            popups.push("billing_warn", "課金の上限を設定してください",
+                        _billing_warning(choice), group="billing_warn")
+            choice = "local"
+            errs.append("limits")
+        elif billable:
+            after = (choice, providers.model(choice), providers.revise_model(choice))
+            if after != prev_use:
+                popups.push("billing_warn", "課金モデルが選ばれています",
+                            _billing_warning(choice), group="billing_warn")
     db.set_setting("llm_provider", choice)
     return errs
 
@@ -515,6 +606,15 @@ def _connection_test(pid):
     if r.status_code == 200:
         return True, f"接続OK（HTTP 200）：{what}"
     return False, str(llm._external_error(r.status_code, r.content, where=spec["label"]))
+
+
+@router.post("/settings/usage/{pid}/reset")
+def settings_usage_reset(pid: str):
+    """課金の使用量を0に戻す（#41 ④）。"""
+    if pid not in EXTERNAL_IDS:
+        return PlainTextResponse("不明な接続先です。", status_code=404)
+    providers.reset_usage(pid)
+    return RedirectResponse("/settings", status_code=303)
 
 
 @router.post("/settings/test/{pid}")

@@ -219,8 +219,11 @@ def test_consent_is_per_provider():
     assert providers.active_provider_id() == "local"
     assert db.get_setting("prov:sakura:consent") == "0"
     assert db.get_setting("prov:zai:consent") == "1"
-    # sakura に同意して選べば sakura になる
-    _client().post("/settings", data=_form(llm_provider="sakura", sakura_consent="1"),
+    # sakura に同意して選べば sakura になる（④ で、従量課金プランのさくらは課金の上限が
+    # 必須になったため、上限も一緒に送る）
+    _client().post("/settings", data=_form(llm_provider="sakura", sakura_consent="1",
+                                           sakura_limit_calls="10",
+                                           sakura_limit_out_tokens="100000"),
                    follow_redirects=False)
     assert providers.active_provider_id() == "sakura"
     # チェックを外して保存すると、その接続先の同意を取り消す

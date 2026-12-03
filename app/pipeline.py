@@ -2787,6 +2787,13 @@ def worker_loop():
             except Exception as e:
                 traceback.print_exc()
                 err = str(e)
+                if isinstance(e, llm.BillingLimitError):
+                    # 課金の上限：再試行せずにジョブを止め、全画面で知らせる（#41 ④・統合仕様16）
+                    try:
+                        popups.push("billing", "課金の上限に達しました",
+                                    (f"「{work['title']}」：" if work else "") + err, group="billing")
+                    except Exception:
+                        traceback.print_exc()
                 if work:
                     _reset_after_job(work)
                     ph = db.get_live(f"live:phase:{work['id']}", "")
