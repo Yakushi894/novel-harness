@@ -169,8 +169,9 @@ def work_detail(work_id: int):
             f"<form method='post' action='/works/{w['id']}/jobs'>"
             "<input type='hidden' name='kind' value='term_check'>"
             "<button>用語チェックを実行（モデルが知らない単語を自動で調べる）</button></form>"
-            "<p>素材や本文に出てきた未知の単語をモデルに指摘させ、用語DBにあれば再検索せず、なければ検索して用語DBに追加します。"
-            "概要生成と1次出力の前にも自動で実行されます。</p>"
+            "<p>設定・依頼・素材に出てきた、意味を調べる必要がある語（スラング・略語・実在の固有名詞・専門用語）をモデルに指摘させ、"
+            "用語DBにあれば再検索せず、なければ検索して用語DBに追加します。登場人物名や作品内の造語は調べません。"
+            "概要生成と1次出力の前にも、設定・依頼・素材が前回から変わったときだけ自動で実行されます。</p>"
             + char_form + "</div>")
 
     if db.get_setting("web_search_enabled", "1") == "0":

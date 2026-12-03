@@ -2168,21 +2168,79 @@ def checked_terms(work):
         return []
 
 
-def run_term_check(work):
-    """モデルに知らない単語を指摘させ、用語DB→Web検索の順で解決する。"""
+# 用語チェックで受け付ける「種類」（#52 B）。これ以外の種類・書式の崩れた行は捨てる
+TERM_KINDS = {"スラング", "略語", "実在の固有名詞", "専門用語"}
+_HIRAGANA_ONLY = re.compile(r"[\u3041-\u309fー]+")
+_HAS_LETTER = re.compile(r"[A-Za-zＡ-Ｚａ-ｚ\u3041-\u30ff\u4e00-\u9fff]")
+
+
+def term_check_max():
+    """1回の用語チェックで調べる語の上限（#52 D。設定 term_check_max、既定5、1〜20）。"""
+    try:
+        return max(1, min(20, int(db.get_setting("term_check_max", "") or 5)))
+    except ValueError:
+        return 5
+
+
+def parse_term_lines(out, known=()):
+    """用語チェックの出力（「語｜種類」）から、調べる語を取り出す（#52 B・D）。
+
+    - 種類が TERM_KINDS 以外、または「｜」の無い行は捨てる
+    - 1文字の語、文字を含まない語（数字・記号だけ）は捨てる
+    - ひらがなだけの語は一般語のことが多いので捨てる。ただし種類が「スラング」「略語」なら残す
+      （「てぇてぇ」「ぴえん」などのネットスラングはひらがなだけで書かれるため）
+    - 既知の語・重複は除く
+    """
+    known = set(known)
+    terms = []
+    for line in (out or "").splitlines():
+        line = re.sub(r"^[・\-*\s　]+", "", line).strip()
+        if not line or line == "なし":
+            continue
+        m = re.split(r"[｜|]", line, maxsplit=1)
+        if len(m) != 2:
+            continue
+        t = m[0].strip().strip("「」『』")
+        kind = m[1].strip().strip("「」『』（）()")
+        if kind not in TERM_KINDS:
+            continue
+        if not (2 <= len(t) <= 50) or not _HAS_LETTER.search(t):
+            continue
+        if _HIRAGANA_ONLY.fullmatch(t) and kind not in ("スラング", "略語"):
+            continue
+        if t in known or t in terms:
+            continue
+        terms.append(t)
+    return terms
+
+
+def term_check_text(work):
+    """用語チェックの対象：利用者が入れた文章（設定・依頼・読み込んだ資料）だけ（#52 A）。
+
+    分析・章の概要・本文の下書きはモデル自身が書いたものなので含めない
+    （自分で書いた言葉を「知らない」として検索するのを防ぐ）。
+    """
+    texts = [work["settings"] or "", work["request"] or ""]
+    for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id", (work["id"],)):
+        texts.append(read_text(a["path"]))
+    return "\n\n".join(t for t in texts if t)[:ctx_budget_chars()]
+
+
+def run_term_check(work, force=False):
+    """モデルに調べる必要のある語を指摘させ、用語DB→Web検索の順で解決する。
+
+    #52：対象は利用者が入れた文章だけ（A）。指示を絞り「語｜種類」で選り分ける（B）。
+    工程の開始時の自動実行（force=False）は、対象の文章が前回から変わっていなければ
+    飛ばす（C）。手動の「用語チェック」（force=True）は必ず実行する。上限は設定（D）。
+    """
     if not web_search_on(work):
         return
-    texts = [work["settings"] or "", work["request"] or ""]
-    for kind in ("source", "analysis"):
-        for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind=? ORDER BY id", (work["id"], kind)):
-            texts.append(read_text(a["path"]))
-    for ch in db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work["id"],)):
-        texts.append(ch["outline"] or "")
-        d = latest_artifact(work["id"], ch["id"], "draft")
-        if d:
-            texts.append(read_text(d["path"]))
-    blob = "\n\n".join(t for t in texts if t)[:ctx_budget_chars()]
+    blob = term_check_text(work)
     if not blob.strip():
+        return
+    digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    hkey = f"work:{work['id']}:term_check_hash"
+    if not force and db.get_setting(hkey, "") == digest:
         return
     known = [r["term"] for r in db.q("SELECT term FROM glossary ORDER BY term")]
     checked = checked_terms(work)
@@ -2191,12 +2249,8 @@ def run_term_check(work):
         "auto", prompts.TERM_EXTRACT_SYSTEM,
         prompts.TERM_EXTRACT_USER.format(known="\n".join(known_all) or "（なし）", text=blob),
         max_tokens=1024, temperature=0.2, phase="用語をチェック中")
-    terms = []
-    for line in out.splitlines():
-        t = re.sub(r"^[・\-*\s　]+", "", line).strip().strip("「」")
-        if t and t != "なし" and 1 <= len(t) <= 50 and t not in known_all:
-            terms.append(t)
-    terms = list(dict.fromkeys(terms))[:10]
+    db.set_setting(hkey, digest)
+    terms = parse_term_lines(out, known_all)[:term_check_max()]
     if not terms:
         return
     added, cached = [], []
@@ -2221,7 +2275,7 @@ def run_term_check(work):
 
 
 def do_term_check(job, work):
-    run_term_check(work)
+    run_term_check(work, force=True)  # 手動の用語チェックは、文章が変わっていなくても必ず実行（#52 C）
 
 
 def do_search_term(job, work):

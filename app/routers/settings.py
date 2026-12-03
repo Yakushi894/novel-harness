@@ -220,6 +220,7 @@ def settings_form(err: str = ""):
     <div class='row'><label class='switch'><input type='checkbox' name='loop_detect' value='1' {'checked' if db.get_setting('loop_detect', '1') != '0' else ''}><span class='sl'></span></label>ループ検出（ONなら、同じ文やフレーズが異常に繰り返される生成を自動で止めます。「○○さまならしょうがない」のような決め台詞の繰り返しで誤って止まる場合はOFFにしてください）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='loop_body_only' value='1' {'checked' if db.get_setting('loop_body_only', '0') == '1' else ''}><span class='sl'></span></label>ループ検出は本文のみに適用（ONなら、状態シート・概要・計画などの構造化出力では検出しません。対象は本文生成・続き書き・2次修正だけになります）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='parser_retry' value='1' {'checked' if db.get_setting('parser_retry', '1') != '0' else ''}><span class='sl'></span></label>概要・展開計画の形式崩れを自動で再試行（ONなら、章概要や展開計画の形式が崩れて読み取れなかったときに、形式を指定して最大2回まで自動で生成し直します。回復系の呼び出しは不足分の補完と合わせて1ジョブ3回までです）</div>
+    {_num_row('用語チェック：1回に調べる語の上限', 'term_check_max', pipeline.term_check_max(), '工程の開始時と手動の用語チェックで、1回に Web検索する語の上限です（1〜20、既定5）')}
     {_num_row('通信断リトライ：最大回数', 'llm_retry_max', llm.retry_max(), '推論サーバーとの一時的な通信断（接続失敗・途中切断・502/503/504）でジョブを即失敗にせず、自動で再試行する最大回数です。0で無効。タイムアウトとループ検出は再試行しません')}
     {_num_row('通信断リトライ：待ち秒（1回目）', 'llm_retry_wait_1', llm.retry_wait(1), '1回目の再試行までの待ち時間（秒）。推論サーバーの再起動やモデル読み込みには数分かかるため長めが既定です。待機中も停止ボタンは効きます')}
     {_num_row('通信断リトライ：待ち秒（2回目以降）', 'llm_retry_wait_2', llm.retry_wait(2), '2回目以降の再試行までの待ち時間（秒）')}
@@ -343,6 +344,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   design_no_truncate: str = Form(""),
                   loop_detect: str = Form(""), loop_body_only: str = Form(""),
                   parser_retry: str = Form(""),
+                  term_check_max: str = Form(""),
                   llm_retry_max: str = Form(""), llm_retry_wait_1: str = Form(""),
                   llm_retry_wait_2: str = Form(""),
                   llm_provider: str = Form(""),
@@ -393,6 +395,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("loop_detect", "1" if loop_detect == "1" else "0")
     db.set_setting("loop_body_only", "1" if loop_body_only == "1" else "0")
     db.set_setting("parser_retry", "1" if parser_retry == "1" else "0")
+    if term_check_max.strip():  # 欄の無い旧い送信では変えない（#52 D）
+        db.set_setting("term_check_max", term_check_max.strip())
     db.set_setting("llm_retry_max", llm_retry_max.strip())
     db.set_setting("llm_retry_wait_1", llm_retry_wait_1.strip())
     db.set_setting("llm_retry_wait_2", llm_retry_wait_2.strip())
