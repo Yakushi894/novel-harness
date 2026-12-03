@@ -435,6 +435,8 @@ from routers import works as _works_router
 app.include_router(_works_router.router)
 from routers import chapters as _chapters_router
 app.include_router(_chapters_router.router)
+from routers import popups as _popups_router  # 全画面ポップアップ（#41 PR ③）
+app.include_router(_popups_router.router)
 def _startup():
     db.init_db()
     if db.SCHEMA_TOO_NEW:

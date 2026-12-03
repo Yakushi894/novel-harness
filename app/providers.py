@@ -17,6 +17,8 @@ PR ② から外部（Z.ai・さくらの AI Engine）を設定 `llm_provider` �
   GLM-4.7-Flash と GLM-4.5-Flash の2つだけ。カタログに無いモデル名は、
   常に「課金の可能性あり」として扱う（統合仕様3）
 """
+import contextvars
+
 
 # 料金を確認した日（料金改定に気づけるよう、画面の警告に添えて出す）
 PRICING_CHECKED_ON = "2026-12-02"
@@ -104,12 +106,43 @@ def has_consent(pid):
     return _setting(pkey(pid, "consent")) == "1"
 
 
+# ジョブ単位の固定（#50）：ワーカーがジョブを取り出した直後に、接続先・モデル・
+# 2次修正用モデルを控える。ジョブの間はこれを使い、設定画面での切り替えは次のジョブから効く。
+# ワーカーのスレッドだけで set する（画面のスレッドは常に設定を読む）
+_PIN = contextvars.ContextVar("nh_provider_pin", default=None)
+
+
+def pin_for_job():
+    """今の設定で接続先とモデルを固定する（ワーカーがジョブ開始時に呼ぶ）。"""
+    _PIN.set(None)
+    pid = active_provider_id()
+    pin = {"pid": pid}
+    if is_external(pid):
+        pin["model"] = model(pid)
+        pin["revise_model"] = revise_model(pid)
+    _PIN.set(pin)
+    return pin
+
+
+def unpin():
+    _PIN.set(None)
+
+
+def pinned():
+    return _PIN.get()
+
+
 def active_provider_id():
     """いま使う接続先の ID（設定 `llm_provider`、既定 local）。
 
+    ジョブの実行中はジョブ開始時に固定した接続先を返す（#50）。
     未知の ID・選べない接続先・外部送信への同意が無い外部は、いずれも
     ローカル扱いにする（同意なしに外部へ送らないための最後の関所）。
+    ジョブの途中で同意が取り消された場合は、llm 側で送信を止める。
     """
+    pin = _PIN.get()
+    if pin:
+        return pin["pid"]
     pid = _setting("llm_provider", "local") or "local"
     spec = PROVIDERS.get(pid)
     if not spec or not spec.get("selectable"):
@@ -160,12 +193,64 @@ def default_model(pid):
 
 
 def model(pid):
+    pin = _PIN.get()
+    if pin and pin.get("pid") == pid and pin.get("model"):
+        return pin["model"]  # ジョブの間は開始時のモデル（#50）
     return _setting(pkey(pid, "model")) or default_model(pid)
 
 
 def revise_model(pid):
     """2次修正用モデル（空なら通常のモデルと同じ）。"""
+    pin = _PIN.get()
+    if pin and pin.get("pid") == pid and pin.get("revise_model"):
+        return pin["revise_model"]
     return _setting(pkey(pid, "revise_model")) or model(pid)
+
+
+def fallback_for(pid, model_id):
+    """混雑が続いたときの切り替え先（カタログの fallback。GLM-4.7-Flash → GLM-4.5-Flash）。
+
+    切り替え先も無料のときだけ返す（黙って課金モデルへ移らない）。無ければ None。
+    """
+    m = find_model(pid, model_id)
+    fb = m.get("fallback") if m else None
+    if fb and fb != model_id and is_free(pid, fb):
+        return fb
+    return None
+
+
+def congestion_retry_max(pid):
+    """混雑時の再試行回数（統合仕様10。prov:<id>:congestion_max、既定5、0〜10）。"""
+    try:
+        return max(0, min(10, int(_setting(pkey(pid, "congestion_max")) or 5)))
+    except ValueError:
+        return 5
+
+
+def congestion_wait(pid):
+    """混雑時の再試行の間隔（秒。prov:<id>:congestion_wait、既定15、1〜120）。"""
+    try:
+        return max(1, min(120, int(_setting(pkey(pid, "congestion_wait")) or 15)))
+    except ValueError:
+        return 15
+
+
+def uses_congestion_layer(pid):
+    """混雑リトライ層を使う接続先か（Z.ai。統合仕様9・コメントの「Z.ai 専用」）。
+
+    さくらの枠超過（429）の扱いはプランと結び付くため ④ で決める。
+    """
+    return PROVIDERS.get(pid, {}).get("error_style") == "zai"
+
+
+def display_model(pid):
+    """画面に出す実効モデル：フォールバック中ならその先（live:effective_model）。"""
+    try:
+        import db
+        eff = db.get_live("live:effective_model", "")
+    except Exception:
+        eff = ""
+    return eff or model(pid)
 
 
 def sakura_plan():
@@ -236,7 +321,9 @@ def banner_text():
     pid = active_provider_id()
     if not is_external(pid):
         return ""
-    return f"外部送信中：{PROVIDERS[pid]['label']}（{model_label(pid, model(pid))}）"
+    m = display_model(pid)
+    fb = "・フォールバック中" if m != model(pid) else ""
+    return f"外部送信中：{PROVIDERS[pid]['label']}（{model_label(pid, m)}{fb}）"
 
 
 def notice_suffix():
@@ -244,4 +331,4 @@ def notice_suffix():
     pid = active_provider_id()
     if not is_external(pid):
         return ""
-    return f"［接続先：{PROVIDERS[pid]['label']}／{model(pid)}］"
+    return f"［接続先：{PROVIDERS[pid]['label']}／{display_model(pid)}］"

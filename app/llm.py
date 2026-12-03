@@ -390,8 +390,9 @@ def loaded_model():
         return os.environ.get("MOCK_LOADED_MODEL", "mock-q3")
     pid = providers.active_provider_id()
     if providers.is_external(pid):
-        # 外部は「ロード」の概念が無い：HTTP を打たず、設定のモデルを返す（#41 PR ②）
-        return providers.model(pid)
+        # 外部は「ロード」の概念が無い：HTTP を打たず、設定のモデルを返す（#41 PR ②）。
+        # フォールバック中は live:effective_model（統合仕様26）
+        return providers.display_model(pid)
     if not base_url():
         return None
     now = time.time()
@@ -414,10 +415,44 @@ def loaded_model():
 MODEL_OVERRIDE = contextvars.ContextVar("nh_model_override", default=None)
 
 
+# ジョブ中のフォールバック（統合仕様10・12・27）：{要求したモデル: 切り替え先}。
+# 実行に使う正はこの ContextVar。ワーカーがジョブ開始時に {} へ戻し（begin_job）、
+# 終了時に消す（end_job）。表示用には live:effective_model も書く（統合仕様26）
+FALLBACK = contextvars.ContextVar("nh_fallback", default=None)
+
+
+def _effective(model):
+    return (FALLBACK.get() or {}).get(model, model)
+
+
+def begin_job():
+    """ジョブ開始時の初期化（claim_job の直後に呼ぶ）。次のジョブは 4.7 から始まる。"""
+    FALLBACK.set({})
+    try:
+        db_set_live("live:effective_model", "")
+    except Exception:
+        pass
+
+
+def end_job():
+    """ジョブ終了時（成功・失敗・停止のすべて）の後始末。"""
+    FALLBACK.set(None)
+    try:
+        db_set_live("live:effective_model", "")
+    except Exception:
+        pass
+
+
+def db_set_live(key, value):
+    import db
+    db.set_live(key, value)
+
+
 def current_model():
     """API が現在サーブしているモデルID（相手先API準拠）。"""
     if not MOCK and providers.external_active():
-        return MODEL_OVERRIDE.get() or loaded_model()
+        pid = providers.active_provider_id()
+        return _effective(MODEL_OVERRIDE.get() or providers.model(pid))
     m = loaded_model()
     return m if m else "strata"
 
@@ -745,6 +780,9 @@ _ZAI_CONGESTION = {"1302", "1305"}
 _ZAI_QUOTA = {"1308", "1113"}
 _ZAI_CONFIG = {"1000", "1001", "1002", "1003", "1004", "1210", "1211", "1214"}
 _ZAI_TOO_LONG = {"1261"}
+_ZAI_SENSITIVE = {"1301"}  # 入力・生成にセンシティブな内容を検出（HTTP 400。再試行しても無駄・#59）
+SENSITIVE_GUIDE = ("センシティブな内容を検出したため生成できませんでした。"
+                   "表現を和らげるか、該当箇所を除いて再実行してください")
 
 
 class ExternalAPIError(RuntimeError):
@@ -757,13 +795,17 @@ class ExternalAPIError(RuntimeError):
     """
 
     KIND_JA = {"congestion": "混雑", "quota": "利用上限・残高", "config": "設定の誤り",
-               "too_long": "入力が長すぎる", "server": "サーバーエラー", "other": "エラー"}
+               "too_long": "入力が長すぎる", "server": "サーバーエラー",
+               "sensitive": "センシティブな内容の検出", "other": "エラー"}
 
     def __init__(self, kind, status, code, detail="", where=None):
         self.kind = kind
         self.status = status
         self.code = code
         self.detail = (detail or "")[:200]
+        if kind == "sensitive":
+            # 接続先の文面より、利用者が次に何をすればよいかを出す（#59）
+            self.detail = SENSITIVE_GUIDE + (f"（{self.detail}）" if self.detail else "")
         if where is None:
             where = providers.PROVIDERS.get(providers.active_provider_id(), {}).get("label", "外部")
         parts = [f"HTTP {status}" if status else "", f"コード {code}" if code else ""]
@@ -803,7 +845,9 @@ def _external_error_from(status, err, where=None):
     elif isinstance(err, str):
         msg = err
     code = str(code) if code not in (None, "") else None
-    if status == 429:
+    if code in _ZAI_SENSITIVE:
+        kind = "sensitive"  # 再試行・フォールバックの対象にしない（#59）
+    elif status == 429:
         # 業務コードで利用上限と分かるもの以外は混雑扱い（読めない 429 も含める。Phase 0）
         kind = "quota" if code in _ZAI_QUOTA else "congestion"
     elif code in _ZAI_CONGESTION:
@@ -925,9 +969,11 @@ def _check_truncation(j, content, phase):
             fr = j["choices"][0].get("finish_reason")
         except (KeyError, IndexError, TypeError, AttributeError):
             fr = None
-    if fr != "length":
+    if fr not in ("length", "sensitive"):
         return
     if not (content or "").strip():
+        if fr == "sensitive":
+            raise ExternalAPIError("sensitive", 200, "finish_reason:sensitive")
         raise OutputTruncatedError(
             "出力上限（max_tokens）に達して本文が空のまま終わりました（思考が上限を使い切った"
             "可能性があります）。Max Tokens を増やすか、思考を止める設定を試してください")
@@ -935,39 +981,158 @@ def _check_truncation(j, content, phase):
         cb = TRUNCATION_NOTICE.get()
         if cb:
             try:
-                cb(phase, len(content))
+                if fr == "length":
+                    cb(phase, len(content))
+                else:
+                    # センシティブの検出で打ち切られた（#59）。length と同じく途中で切れた扱い
+                    cb(phase, len(content), "sensitive")
             except Exception:
                 pass
 
 
-def _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
-                   progress=None, phase=None):
-    """外部での chat() 本体：出力上限の頭打ち→送受信→usage・思考・ループ・切れの検査。"""
-    if not providers.base_url(pid):
-        raise RuntimeError(f"{providers.PROVIDERS[pid]['label']} の接続先 URL が未設定です。")
-    if not providers.api_key(pid):
-        raise RuntimeError(f"{providers.PROVIDERS[pid]['label']} の API キーが未設定です。"
-                           "Web UI の「設定」画面で設定してください。")
-    # 頭打ち：min(配分値, max_out, ctx − 入力見積もり)。入力は切り詰めない（変更D）
-    max_tokens = providers.cap_max_tokens(pid, model, max_tokens,
-                                          len(system or "") + len(user or ""))
-    payload = build_payload_external(pid, model, system, user, max_tokens, temperature)
+# 定型の拒否文（#59）。本文系の呼び出しで、短く、会話文（「」）を含まない応答だけを見る
+# （物語の台詞「申し訳ありませんが、それはできません」を拒否と取り違えないため）
+_REFUSAL_MAX_CHARS = 300
+_REFUSAL_PATTERNS = [
+    re.compile(r"^(申し訳(ありません|ございません)が|すみませんが|恐れ入りますが|ごめんなさい[、。]?)"
+               r"[^。\n]{0,80}(できません|いたしかねます|お応えできません|お手伝いできません|"
+               r"対応できません|控えさせていただきます)"),
+    re.compile(r"^(この|その|ご)?(リクエスト|ご依頼|依頼|内容|要望|ご要望)(には|に|は)"
+               r"[^。\n]{0,30}(お応え|対応|お手伝い)(すること|いたしかねます|は)?[^。\n]{0,10}できません"),
+    re.compile(r"^(i'?m sorry|sorry|i apologi[sz]e)[,.]?\s+(but\s+)?i\s+(can(not|'t)|am unable to|won'?t)",
+               re.I),
+    re.compile(r"^i\s+(can(not|'t)|am unable to)\s+(help|assist|comply|provide|create|write)", re.I),
+]
+
+
+def _check_refusal(content):
+    """外部の本文系の呼び出しで、定型の拒否文だけが返ったら失敗にする（#59）。"""
+    if not _BODY_CALL.get():
+        return
+    t = (content or "").strip()
+    if not t or len(t) > _REFUSAL_MAX_CHARS or "「" in t:
+        return
+    if any(p.search(t) for p in _REFUSAL_PATTERNS):
+        raise ExternalAPIError("sensitive", 200, "refusal", t[:120])
+
+
+# 混雑の再試行・フォールバックのお知らせ（pipeline がジョブ開始時に .set() する）
+# CONGESTION_NOTICE(attempt, total, wait_s, err, phase)
+# FALLBACK_NOTICE(event, from_model, to_model, detail, phase)  event: "switched" | "too_long"
+CONGESTION_NOTICE = contextvars.ContextVar("nh_congestion_notice", default=None)
+FALLBACK_NOTICE = contextvars.ContextVar("nh_fallback_notice", default=None)
+
+
+def _notify(cv, *args):
+    cb = cv.get()
+    if cb:
+        try:
+            cb(*args)
+        except Exception:
+            pass
+
+
+def _with_congestion_retry(pid, call, phase=None):
+    """混雑リトライ層（統合仕様9・10。Z.ai のみ）：通信断リトライ（#6）の外側に置く。
+
+    混雑（429＋1302/1305・業務コードの読めない 429・最初のトークン前のタイムアウト）だけを、
+    設定の間隔（既定15秒）で最大回数（既定5回）まで再試行する。利用上限・残高・設定の誤り・
+    入力過長・センシティブ（#59）は再試行しない。待機中も停止ボタンは効く。
+    """
+    if not providers.uses_congestion_layer(pid):
+        return call()
+    total = providers.congestion_retry_max(pid)
+    attempt = 0
+    while True:
+        try:
+            return call()
+        except ExternalAPIError as e:
+            if e.kind != "congestion" or attempt >= total:
+                raise
+            attempt += 1
+            wait_s = providers.congestion_wait(pid)
+            _notify(CONGESTION_NOTICE, attempt, total, wait_s, e, phase)
+            LAST_THINKING.set("")
+            _phase_report("wait")
+            _wait_before_retry(wait_s)
+
+
+def _chat_external_once(pid, model, system, user, max_tokens, temperature, timeout_s,
+                        progress=None, phase=None):
+    """1つのモデルでの送受信：頭打ち→（混雑層＋通信断リトライ）→各検査。"""
+    input_chars = len(system or "") + len(user or "")
+    # 頭打ち：min(配分値, max_out, ctx − 入力見積もり)。入力は切り詰めない（変更D）。
+    # フォールバック後は切り替え先のモデル基準で計算し直す（統合仕様11）
+    capped = providers.cap_max_tokens(pid, model, max_tokens, input_chars)
+    payload = build_payload_external(pid, model, system, user, capped, temperature)
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
     transport = _TRANSPORTS[pid]
-    j = transport(payload, model, max_tokens, timeout_s, progress=progress, phase=phase)
-    _report_usage(j, max_tokens, req_chars=len(system or "") + len(user or ""))
+    j = _with_congestion_retry(
+        pid, lambda: transport(payload, model, capped, timeout_s, progress=progress, phase=phase),
+        phase)
+    _report_usage(j, capped, req_chars=input_chars)
     content, think = _split_thinking(j["choices"][0]["message"])
     LAST_THINKING.set(think)
     _check_loops(content, think)
     _check_truncation(j, content, phase)
     _check_empty_body(content)
+    _check_refusal(content)
     if progress:
         try:
             progress(content, think)
         except Exception:
             pass
     return content
+
+
+def _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
+                   progress=None, phase=None):
+    """外部での chat() 本体。混雑が続いたら無料の切り替え先へフォールバックする（統合仕様10）。
+
+    フォールバックはジョブの間維持し（FALLBACK）、以後の呼び出しは最初から切り替え先で送る。
+    切り替え先に入力が入りきらない場合は、切り詰めずに失敗させて理由を知らせる（統合仕様11）。
+    """
+    label = providers.PROVIDERS[pid]["label"]
+    if not providers.base_url(pid):
+        raise RuntimeError(f"{label} の接続先 URL が未設定です。")
+    if not providers.api_key(pid):
+        raise RuntimeError(f"{label} の API キーが未設定です。"
+                           "Web UI の「設定」画面で設定してください。")
+    if not providers.has_consent(pid):
+        # ジョブの途中で同意が取り消された（#50：接続先はジョブ単位で固定するが、
+        # 同意の取り消しは直ちに効かせ、外部への送信を止める）
+        raise RuntimeError(f"{label} への外部送信の同意が取り消されたため、送信を止めました。")
+    requested = model
+    model = _effective(requested)
+    while True:
+        try:
+            return _chat_external_once(pid, model, system, user, max_tokens, temperature,
+                                       timeout_s, progress=progress, phase=phase)
+        except ExternalAPIError as e:
+            fb = providers.fallback_for(pid, model) if e.kind == "congestion" else None
+            if not fb:
+                raise
+            reason = ("タイムアウトしたので" if e.code == "first_token_timeout"
+                      else "混雑が続いたので")
+            try:
+                providers.cap_max_tokens(pid, fb, max_tokens,
+                                         len(system or "") + len(user or ""))
+            except providers.InputTooLongError as e2:
+                _notify(FALLBACK_NOTICE, "too_long", model, fb, str(e2), phase)
+                raise providers.InputTooLongError(
+                    f"{reason} {providers.model_label(pid, fb)} へのフォールバックを試みましたが、"
+                    f"{e2}") from e
+            fbmap = dict(FALLBACK.get() or {})
+            fbmap[requested] = fb
+            fbmap[model] = fb
+            FALLBACK.set(fbmap)
+            try:
+                db_set_live("live:effective_model", fb)
+            except Exception:
+                pass
+            _notify(FALLBACK_NOTICE, "switched", model, fb, reason, phase)
+            model = fb
 
 
 # 接続先 ID → 送受信の関数
