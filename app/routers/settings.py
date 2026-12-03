@@ -527,9 +527,9 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan, limits=
     if not choice:
         return []
     errs = []
-    before = (providers.active_provider_id(),)
-    if providers.is_external(before[0]):
-        before += (providers.model(before[0]), providers.revise_model(before[0]))
+    prev_use = (providers.active_provider_id(),)  # 保存前の「使う設定」（警告を積み増さないため）
+    if providers.is_external(prev_use[0]):
+        prev_use += (providers.model(prev_use[0]), providers.revise_model(prev_use[0]))
     # さくらの「（無料）」と課金ガードはプランで決まるので、モデルの判定より先に保存する
     db.set_setting(providers.pkey("sakura", "plan"), "free" if sakura_plan == "free" else "paid")
     for pid, (lc, lt) in (limits or {}).items():
@@ -575,7 +575,7 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan, limits=
             errs.append("limits")
         elif billable:
             after = (choice, providers.model(choice), providers.revise_model(choice))
-            if after != before:
+            if after != prev_use:
                 popups.push("billing_warn", "課金モデルが選ばれています",
                             _billing_warning(choice), group="billing_warn")
     db.set_setting("llm_provider", choice)
