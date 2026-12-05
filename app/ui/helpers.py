@@ -263,6 +263,10 @@ def _jobs_html(w, jobs) -> str:
             + (f" <form method='post' action='/jobs/{j['id']}/cancel' style='display:inline'><button>取消</button></form>"
                if j["status"] in ("queued", "running") else "") + "</div>"
             + usage_html(j))
+        if j["status"] == "running":
+            ph = _phase_text(w["id"])
+            if ph:
+                rows += f"<div style='color:#7fd4a8;font-weight:600'>{esc(ph)}</div>"
     return rows or "<p>なし</p>"
 
 
@@ -458,6 +462,10 @@ def _chapter_jobs_html(jobs, by_id=None) -> str:
         out += (f"<div>#{j['id']} {CHAPTER_JOB_LABELS.get(j['kind'], j['kind'])}"
                 f"{('（' + scope + '）') if scope else ''} ― "
                 f"{status_html(j['status'])} {esc(j['error'])}</div>" + usage_html(j))
+        if j["status"] == "running":
+            ph = _phase_text(j["work_id"])
+            if ph:
+                out += f"<div style='color:#7fd4a8;font-weight:600'>{esc(ph)}</div>"
     return out
 
 

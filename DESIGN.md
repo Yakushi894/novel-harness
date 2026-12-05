@@ -1264,4 +1264,6 @@ PR #62（Grok・Muse の両レビュー承認）を取り込んだ。#41 の最�
 - **原因**：全ページ共通の二重送信防止 JS（ui/scripts.py の UX_SCRIPT）が、submit イベントでそのフォームの全ボタンを即座に disabled 化していた。Chromium 系はフォームデータ構築前に disabled 化されたボタンの name/value を送信しないため、押したボタン自身の range_mode が落ちていた。他フォームは hidden input で値を渡すため無傷で、ボタンの値で分岐する範囲指定フォーム（first／cont／redo／regen の4ボタン）だけが壊れていた
 - **再現と検証**：ローカルに headless Chrome（chrome-headless-shell＋puppeteer-core）を用意し、実 DOM でクリックして再現（送信ボディに range_mode が無く同じ 422）。修正後に range_mode=regen／cont が届き作品ページへ戻ることを確認した
 - **修正**：ボタンの disabled 化を setTimeout(…, 0) でフォームデータ構築の後に遅らせた（「処理中…」表示と二重押し防止は従来どおり）。サーバー側の契約は変更なし
-- スナップショットは UX_SCRIPT の差分だけ更新。テストは 295 件のまま全緑
+- スナップショットは UX_SCRIPT の差分だけ更新
+- **同梱：実行中ジョブへのフェーズ表示**（オーナー要望）：サイドバーだけに出ていた「処理：第N章 …を生成中・状態（経過）」（live:phase）を、作品ページと章ページのジョブ一覧の実行中行の下にも出すようにした（_jobs_html／_chapter_jobs_html、緑字）。live.json で自動更新されるフラグメント内なので、開いたまま工程の切り替わりが見える。検証はフラグメント単体テスト（test_job_phase）に加え、実 DOM でも dyn-jobs 内に出ることを確認
+- テストは 299 件全緑
