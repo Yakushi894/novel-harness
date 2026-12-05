@@ -136,8 +136,13 @@ UX_SCRIPT = """
     var btns = e.target.querySelectorAll('button');
     for(var i=0;i<btns.length;i++){
       if(btns[i] === e.submitter) btns[i].textContent = '処理中…';
-      btns[i].disabled = true;
     }
+    // 無効化はフォームデータの構築が終わるまで遅らせる。送信と同時に
+    // disabled にすると、押したボタン自身の name/value が送信データから
+    // 落ちる（範囲指定フォームの range_mode が欠けて 422 になった実例あり）。
+    setTimeout(function(){
+      for(var i=0;i<btns.length;i++) btns[i].disabled = true;
+    }, 0);
   });
 
   // 3) トースト通知（Issue #2 提案3の簡易版）：data-toast 属性のあるフォームの
