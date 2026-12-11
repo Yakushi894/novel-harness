@@ -18,6 +18,8 @@ PR ② から外部（Z.ai・さくらの AI Engine）を設定 `llm_provider` �
   常に「課金の可能性あり」として扱う（統合仕様3）
 """
 import contextvars
+import json
+import time
 
 
 # 料金を確認した日（料金改定に気づけるよう、画面の警告に添えて出す）
@@ -39,7 +41,7 @@ PROVIDERS = {
         "external": True,
         "base_url": "https://api.z.ai/api/paas/v4",
         "chat_path": "/chat/completions",
-        "models_path": None,
+        "models_path": "/models",  # モデル一覧の自動取得に使う（課金されない GET）
         "slots_path": None,
         "error_style": "zai",  # 429 等の本文に業務コード（error.code）を持つ
         "selectable": True,
@@ -205,6 +207,111 @@ def revise_model(pid):
     if pin and pin.get("pid") == pid and pin.get("revise_model"):
         return pin["revise_model"]
     return _setting(pkey(pid, "revise_model")) or model(pid)
+
+
+# --- モデル一覧の自動取得 -------------------------------------------------
+# 外部の接続先の GET <base_url>/models を呼び、取得したモデル ID を設定に控える。
+# 呼ぶのは「API キーを保存したとき」「設定画面を開いて控えが古いとき（裏で）」
+# 「接続テスト」「一覧の更新ボタン」。/models は生成ではないので課金・無償枠を消費しない。
+# 取得したモデルでもカタログに無いものは、従来の手入力と同じく「課金の可能性あり」扱い
+# （is_free は False のまま）。料金の安全側の判定は変えない。
+#   prov:<id>:models_cache       … 取得したモデル ID の JSON 配列
+#   prov:<id>:models_fetched_at  … 最後に取得できた時刻（UNIX 秒）
+#   prov:<id>:models_error       … 最後の取得の失敗理由（成功で空に戻す）
+
+MODELS_TTL = 24 * 3600  # 設定画面を開いたときに取り直す間隔
+MODELS_MAX = 200        # 控える件数の上限（異常な応答で設定表を膨らませない）
+
+
+def fetched_models(pid):
+    """最後に取得できたモデル ID の一覧（無ければ空）。"""
+    try:
+        data = json.loads(_setting(pkey(pid, "models_cache")) or "[]")
+    except ValueError:
+        return []
+    return [m for m in data if isinstance(m, str)] if isinstance(data, list) else []
+
+
+def models_fetched_at(pid):
+    try:
+        return int(_setting(pkey(pid, "models_fetched_at")) or 0)
+    except ValueError:
+        return 0
+
+
+def models_stale(pid, now=None):
+    return (now or time.time()) - models_fetched_at(pid) >= MODELS_TTL
+
+
+def _clean_model_id(raw):
+    s = "".join(ch for ch in str(raw or "").strip() if ch.isprintable())
+    return s[:100]
+
+
+def parse_models_response(payload):
+    """OpenAI 互換の /models の応答（{"data": [{"id": ...}, ...]}）からモデル ID を取り出す。"""
+    items = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        raise ValueError("モデル一覧の形式が想定と違います")
+    out = []
+    for it in items:
+        mid = _clean_model_id(it.get("id") if isinstance(it, dict) else it)
+        if mid and mid not in out:
+            out.append(mid)
+        if len(out) >= MODELS_MAX:
+            break
+    return out
+
+
+def store_models(pid, ids):
+    import db
+    db.set_setting(pkey(pid, "models_cache"), json.dumps(list(ids), ensure_ascii=False))
+    db.set_setting(pkey(pid, "models_fetched_at"), str(int(time.time())))
+    db.set_setting(pkey(pid, "models_error"), "")
+
+
+def clear_models(pid):
+    """接続先 URL・キーが変わったときに古い控えを捨てる。"""
+    import db
+    for k in ("models_cache", "models_fetched_at", "models_error"):
+        db.set_setting(pkey(pid, k), "")
+
+
+def refresh_models(pid, timeout=10):
+    """外部の /models を取得して控える。戻り値 (成功か, 表示文)。API キーは表示しない。"""
+    import os
+    import httpx
+    import db
+    if os.environ.get("MOCK_LLM", "0") == "1":
+        return False, "モックモードのため、モデル一覧は取得しません。"
+    spec = PROVIDERS.get(pid) or {}
+    if not spec.get("external") or not spec.get("models_path"):
+        return False, "この接続先はモデル一覧の取得に対応していません。"
+    key = api_key(pid)
+    if not key:
+        return False, "API キーが未設定のため、モデル一覧を取得できません。"
+    try:
+        r = httpx.get(join_url(base_url(pid), spec["models_path"]), timeout=timeout,
+                      headers={"Authorization": f"Bearer {key}"})
+        if r.status_code != 200:
+            msg = f"モデル一覧を取得できませんでした（HTTP {r.status_code}）。"
+        else:
+            ids = parse_models_response(r.json())
+            if not ids:
+                msg = "モデル一覧が空でした。"
+            else:
+                store_models(pid, ids)
+                return True, f"モデル一覧を取得しました（{len(ids)} 件）。"
+    except (httpx.HTTPError, ValueError) as e:
+        msg = f"モデル一覧を取得できませんでした（{type(e).__name__}）。"
+    db.set_setting(pkey(pid, "models_error"), msg)
+    return False, msg
+
+
+def model_choices(pid):
+    """設定画面のモデルの選択肢：カタログ＋取得した一覧のうちカタログに無いもの。"""
+    ids = [m["id"] for m in MODELS.get(pid, [])]
+    return ids + [m for m in fetched_models(pid) if m not in ids]
 
 
 def fallback_for(pid, model_id):

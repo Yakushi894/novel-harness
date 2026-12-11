@@ -230,7 +230,8 @@ def page(title: str, body: str, current_id=None, chapters=None, refresh: bool = 
         body = (f"<div class='card' style='border-color:#c0392b;color:#c0392b'>"
                 f"<b>DB がこのアプリより新しい版です</b>"
                 f"（DB 版 {db.DB_VERSION}／アプリ版 {db.SCHEMA_VERSION}）。"
-                "閲覧のみ可能で、生成ワーカーは停止しています。"
+                "閲覧のみ可能で、生成ワーカーは停止しています（作成・編集・削除などの操作は受け付けません。"
+                "古いバックアップからの復元だけは行えます）。"
                 "アプリ（コンテナイメージ）を新しい版に更新してください。</div>") + body
     try:
         ext = providers.banner_text()

@@ -4,6 +4,8 @@ import shutil
 from datetime import datetime
 import sqlite3
 import tempfile
+import threading
+import time
 import zipfile
 import httpx
 from typing import List
@@ -66,20 +68,64 @@ def _price_note(pid, m):
 
 def _model_select(pid, name, cur, allow_same=False):
     """モデルのリスト（無料には「（無料）」、課金には料金を併記）＋手入力欄。"""
-    ids = [m["id"] for m in providers.MODELS.get(pid, [])]
+    ids = providers.model_choices(pid)
+    fetched = set(providers.fetched_models(pid))
     opts = ""
     if allow_same:
         opts += f"<option value='' {'selected' if not cur else ''}>通常のモデルと同じ</option>"
     for m in providers.MODELS.get(pid, []):
         sel = "selected" if m["id"] == cur else ""
+        gone = "（取得した一覧に無し）" if fetched and m["id"] not in fetched else ""
         opts += (f"<option value='{esc(m['id'])}' {sel}>"
-                 f"{esc(providers.model_label(pid, m['id']))}{esc(_price_note(pid, m))}</option>")
+                 f"{esc(providers.model_label(pid, m['id']))}{esc(_price_note(pid, m))}{gone}</option>")
+    for mid in ids[len(providers.MODELS.get(pid, [])):]:
+        # 自動取得したがカタログに無いモデル：料金を確かめていないので課金の可能性ありとして出す
+        sel = "selected" if mid == cur else ""
+        opts += (f"<option value='{esc(mid)}' {sel}>{esc(mid)}（自動取得・課金の可能性あり）</option>")
     custom = cur and cur not in ids
     opts += (f"<option value='{CUSTOM_MODEL}' {'selected' if custom else ''}>"
              "その他（手入力・課金の可能性あり）</option>")
     return (f"<select name='{name}'>{opts}</select> "
             f"<input type='text' name='{name}_custom' maxlength='100' style='max-width:16em' "
             f"placeholder='手入力のモデル名' value=\"{esc(cur if custom else '')}\">")
+
+
+def _models_status(pid):
+    """自動取得したモデル一覧の状態（件数・取得日時・失敗理由）。"""
+    at = providers.models_fetched_at(pid)
+    err = db.get_setting(providers.pkey(pid, "models_error"), "")
+    if at:
+        txt = (f"モデル一覧：{len(providers.fetched_models(pid))} 件を自動取得済み"
+               f"（{datetime.fromtimestamp(at).strftime('%Y-%m-%d %H:%M')}）。")
+    else:
+        txt = "モデル一覧：未取得（API キーを保存すると自動で取得します）。"
+    if err:
+        txt += f" 前回の取得は失敗：{err}"
+    return esc(txt) + " カタログに無いモデルは課金の可能性ありとして扱います。"
+
+
+def _auto_refresh_models():
+    """設定画面を開いたとき、控えが古い外部の接続先のモデル一覧を裏で取り直す（画面は待たせない）。"""
+    now = time.time()
+    for pid in EXTERNAL_IDS:
+        if (providers.api_key(pid) and providers.models_stale(pid) and pid not in _REFRESHING
+                and now - _LAST_TRY.get(pid, 0) >= _RETRY_AFTER):
+            _REFRESHING.add(pid)
+            _LAST_TRY[pid] = now  # 失敗が続いても、画面を開くたびに送らない
+
+            def run(p=pid):
+                try:
+                    providers.refresh_models(p)
+                except Exception:
+                    pass
+                finally:
+                    _REFRESHING.discard(p)
+            threading.Thread(target=run, daemon=True).start()
+
+
+_REFRESHING = set()
+_LAST_TRY = {}
+_RETRY_AFTER = 600  # 秒
 
 
 def _provider_card():
@@ -123,6 +169,8 @@ def _provider_card():
         <div class='row'>APIキー（{'設定済み' if has_key else '未設定'}／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='{pid}_api_key' value='' autocomplete='new-password'></div>
         <div class='row'>モデル {_model_select(pid, pid + '_model', db.get_setting(providers.pkey(pid, 'model'), '') or providers.default_model(pid))}</div>
         <div class='row'>2次修正用モデル {_model_select(pid, pid + '_revise_model', db.get_setting(providers.pkey(pid, 'revise_model'), ''), allow_same=True)}</div>
+        <div class='row muted'>{_models_status(pid)}
+        <button type='submit' name='models_refresh' value='{pid}'>保存してモデル一覧を取得</button></div>
         {extra}
         {_limits_row(pid)}
         <div class='row'><label><input type='checkbox' name='{pid}_consent' value='1' {'checked' if providers.has_consent(pid) else ''}>
@@ -211,6 +259,7 @@ def _test_card():
 
 @router.get("/settings")
 def settings_form(err: str = ""):
+    _auto_refresh_models()
     cur_url = db.get_setting("strata_base_url", "") or llm.ENV_BASE_URL
     has_key = bool(db.get_setting("strata_api_key", "") or llm.ENV_API_KEY)
     loaded = llm.loaded_model()
@@ -407,7 +456,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   sakura_base_url: str = Form(""), sakura_api_key: str = Form(""),
                   sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
                   sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
-                  sakura_plan: str = Form("")):
+                  sakura_plan: str = Form(""), models_refresh: str = Form("")):
     errs = _save_providers(llm_provider, {"zai": zai_consent, "sakura": sakura_consent}, {
         "zai": (zai_base_url, zai_api_key, zai_model, zai_model_custom,
                 zai_revise_model, zai_revise_model_custom),
@@ -415,6 +464,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                    sakura_revise_model, sakura_revise_model_custom),
     }, zai_thinking, sakura_plan, {"zai": (zai_limit_calls, zai_limit_out_tokens),
                                    "sakura": (sakura_limit_calls, sakura_limit_out_tokens)})
+    if models_refresh in EXTERNAL_IDS:
+        providers.refresh_models(models_refresh)  # 「保存してモデル一覧を取得」（保存後の URL・キーで）
     # 混雑時の再試行（#41 ③）。欄の無い旧い送信や数字以外では変えない
     for key, raw, lo, hi in (("congestion_max", zai_congestion_max, 0, 10),
                              ("congestion_wait", zai_congestion_wait, 1, 120)):
@@ -548,9 +599,14 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan, limits=
             db.set_setting(providers.pkey(pid, "base_url"), url.rstrip("/"))
         else:
             errs.append("url")
+        url_changed = providers.base_url(pid) != before
+        if url_changed:
+            providers.clear_models(pid)  # 別の接続先の一覧を残さない
         if key.strip():
             db.set_setting(providers.pkey(pid, "api_key"), key.strip())
-        elif providers.base_url(pid) != before and providers.api_key(pid):
+            providers.clear_models(pid)
+            providers.refresh_models(pid)  # キーを入れたら、その場でモデル一覧を取得する
+        elif url_changed and providers.api_key(pid):
             db.set_setting(providers.pkey(pid, "api_key"), "")
             errs.append(f"keycleared_{pid}")
         m = _pick_model(model, model_c)
@@ -604,6 +660,15 @@ def _connection_test(pid):
     except httpx.HTTPError as e:
         return False, f"接続できませんでした（{type(e).__name__}）。URL とネットワークを確認してください。"
     if r.status_code == 200:
+        if pid == "sakura":
+            # 接続テストで取った一覧をそのまま控える（もう1回送らない）
+            try:
+                ids = providers.parse_models_response(r.json())
+            except ValueError:
+                ids = []
+            if ids:
+                providers.store_models(pid, ids)
+                what += f"（{len(ids)} 件を控えました）"
         return True, f"接続OK（HTTP 200）：{what}"
     return False, str(llm._external_error(r.status_code, r.content, where=spec["label"]))
 
@@ -622,6 +687,8 @@ def settings_test(pid: str):
     if pid not in EXTERNAL_IDS:
         return PlainTextResponse("不明な接続先です。", status_code=404)
     ok, msg = _connection_test(pid)
+    if ok and pid == "zai":
+        msg += "／" + providers.refresh_models(pid)[1]
     color = "#35a45b" if ok else "#e86a6a"
     body = (f"<div class='card'><h2>{esc(providers.PROVIDERS[pid]['label'])} の接続テスト</h2>"
             f"<p style='color:{color};font-weight:bold'>{esc(msg)}</p>"
