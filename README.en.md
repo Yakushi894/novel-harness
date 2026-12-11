@@ -6,7 +6,7 @@ Prebuilt image (Docker Hub): https://hub.docker.com/r/yuichi894/novel-harness
 
 ## Overview
 
-A controller container for novel generation. It lives on a Synology NAS and drives an inference PC (XeStrata / Strata) on your LAN over its OpenAI-compatible API, from per-chapter generation to revision and combined output. **By default everything stays on your local network** and no manuscript text is sent out. External API providers (Z.ai, Sakura AI Engine) can optionally be selected in Settings (see "External API providers").
+A controller container for novel generation. It lives on a Synology NAS and drives an inference PC (XeStrata / Strata) on your LAN over its OpenAI-compatible API, from per-chapter generation to revision and combined output. **By default everything stays on your local network** and no manuscript text is sent out. OpenAI-compatible external APIs (Z.ai, Sakura AI Engine, or any other compatible API) can optionally be selected in Settings (see "External API providers").
 
 **It runs straight from the Synology Container Manager GUI:** start the image, then enter the server's address in the settings page. No terminal required.
 
@@ -31,11 +31,15 @@ Workspaces are **per story**. Each workspace follows a fixed pipeline:
 - **Loop and failure detection**: repeating body/Think output stops reception and leaves an incident log. An empty body is never saved as a finished chapter, and chapters interrupted by an error or a stop return to a re-runnable state.
 - **Chapter pages and state chain**: outline → body → Think → state → revision notes. Regeneration from revision notes is two-step (review a revised outline, then rebuild the body). Each chapter takes a start state and hands its end state to the next.
 
-### External API providers (Z.ai, Sakura AI Engine)
+### External API providers (OpenAI-compatible: Z.ai, Sakura AI Engine, others)
+
+- Choose either "Local LLM (XeStrata)" or "OpenAI-compatible API". For the latter, pick a service: Z.ai (preset), Sakura AI Engine (preset), or Other (enter a URL).
 
 - **When an external provider is selected, prompts including your settings, sources and manuscript text are sent to that provider.** It takes effect only after you tick that provider's own consent checkbox and save. While active, every page shows an "external transmission: <provider> (<model>)" banner, and notices and Chat notifications name the provider.
-- Models are picked from a list. Only models verified as free on the price list are marked "(free)" (Z.ai: GLM-4.7-Flash and GLM-4.5-Flash); paid models show their prices. For Sakura, free use depends on your contract plan (free / pay-as-you-go).
-- A connection test is available in Settings (Z.ai: one short message to a free model; Sakura: model list).
+- The model list is fetched automatically from the provider's `/models` (when you save an API key, when Settings is opened and the cached list is older than 24 hours, on a connection test, or with "Save and fetch model list"). Fetching is not generation, so it costs nothing and does not use free quota.
+- Models are picked from a list. Only models verified as free on the price list are marked "(free)" (Z.ai: GLM-4.7-Flash and GLM-4.5-Flash); paid models show their prices. For Sakura, free use depends on your contract plan (free / pay-as-you-go). On Z.ai and Sakura, fetched models that are not in the built-in catalog are treated as possibly paid.
+- **Other OpenAI-compatible APIs** (OpenRouter, OpenAI, a self-hosted vLLM, etc.) are used with a URL (https only), an API key and a model. **There is no free/paid detection and no billing limit (billing guard) for them.** Check pricing and usage limits on the provider's side.
+- A connection test is available in Settings (Z.ai: one short message to a free model; Sakura and others: model list).
 - The output cap is limited automatically to the model's maximum and context length. Input that doesn't fit fails instead of being truncated.
 - Changing a provider's URL clears its saved API key (enter it again).
 
@@ -52,7 +56,7 @@ Web search sends only the search terms (words and character names), never manusc
 
 Editable in the Web UI, applied immediately (no restart):
 
-- Provider (Local: XeStrata URL and API key, empty if your LAN doesn't need one / Z.ai / Sakura), external consent, models, revision model, connection test
+- Provider (Local: XeStrata URL and API key, empty if your LAN doesn't need one / OpenAI-compatible API: Z.ai / Sakura / other), external consent, models, revision model, connection test
 - **Context Window** (live re-allocation of every Max Tokens, red warning above 90%) and a separate revision window, **Max Tokens** per stage, Temperature
 - Retry count and wait for connection drops, web search and dictionaries, term-check limit
 - Synology Chat webhook URL (like API keys, not shown again after saving)

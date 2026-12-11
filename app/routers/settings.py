@@ -41,7 +41,7 @@ DOCKERHUB_SVG = (
     "<path d='M50 23c2.5-.6 4.4-2.2 5.4-4.6-2 .3-3.9-.3-5.2-1.6.3 2.2.3 4.2 0 6.2z'/>"
     "</g></svg>")
 
-EXTERNAL_IDS = ("zai", "sakura")
+EXTERNAL_IDS = providers.OPENAI_COMPAT_IDS  # ("zai", "sakura", "compat")
 CUSTOM_MODEL = "__custom__"
 SETTINGS_ERRORS = {
     "sources": "「Web検索で調べる辞典」は1つ以上選んでください。辞典の選択は変更していません（ほかの設定は保存しました）。",
@@ -50,6 +50,8 @@ SETTINGS_ERRORS = {
     "keycleared_local": "ローカルの推論サーバーの URL を変えたため、保存済みの API キーを消しました（#44）。新しい接続先のキーが要る場合は入れ直してください。",
     "keycleared_zai": "Z.ai の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "keycleared_sakura": "さくらの AI Engine の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
+    "keycleared_compat": "その他の OpenAI 互換 API の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
+    "compat_incomplete": "その他の OpenAI 互換 API を使うには、接続先 URL とモデルが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
     "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
 }
 
@@ -81,10 +83,13 @@ def _model_select(pid, name, cur, allow_same=False):
     for mid in ids[len(providers.MODELS.get(pid, [])):]:
         # 自動取得したがカタログに無いモデル：料金を確かめていないので課金の可能性ありとして出す
         sel = "selected" if mid == cur else ""
-        opts += (f"<option value='{esc(mid)}' {sel}>{esc(mid)}（自動取得・課金の可能性あり）</option>")
+        note = "（自動取得・課金の可能性あり）" if providers.has_billing_guard(pid) else "（自動取得）"
+        opts += (f"<option value='{esc(mid)}' {sel}>{esc(mid)}{note}</option>")
     custom = cur and cur not in ids
+    custom_label = ("その他（手入力・課金の可能性あり）" if providers.has_billing_guard(pid)
+                    else "その他（手入力）")
     opts += (f"<option value='{CUSTOM_MODEL}' {'selected' if custom else ''}>"
-             "その他（手入力・課金の可能性あり）</option>")
+             f"{custom_label}</option>")
     return (f"<select name='{name}'>{opts}</select> "
             f"<input type='text' name='{name}_custom' maxlength='100' style='max-width:16em' "
             f"placeholder='手入力のモデル名' value=\"{esc(cur if custom else '')}\">")
@@ -101,6 +106,8 @@ def _models_status(pid):
         txt = "モデル一覧：未取得（API キーを保存すると自動で取得します）。"
     if err:
         txt += f" 前回の取得は失敗：{err}"
+    if not providers.has_billing_guard(pid):
+        return esc(txt) + " 無料・有料の判定はしません。"
     return esc(txt) + " カタログに無いモデルは課金の可能性ありとして扱います。"
 
 
@@ -128,16 +135,24 @@ _LAST_TRY = {}
 _RETRY_AFTER = 600  # 秒
 
 
+_SERVICE_LABELS = {"zai": "Z.ai（プリセット）", "sakura": "さくらの AI Engine（プリセット）",
+                   "compat": "その他（URL を指定）"}
+
+
 def _provider_card():
     """接続先の選択（ローカル／Z.ai／さくら）と外部の設定（#41 PR ②）。"""
     chosen = db.get_setting("llm_provider", "local") or "local"
     active = providers.active_provider_id()
-    radios = ""
-    for pid, spec in providers.PROVIDERS.items():
-        if not spec.get("selectable"):
-            continue
-        radios += (f"<label style='margin-right:1.2em'><input type='radio' name='llm_provider' "
-                   f"value='{pid}' {'checked' if pid == chosen else ''}> {esc(spec['label'])}</label>")
+    ext_chosen = chosen in EXTERNAL_IDS
+    svc = chosen if ext_chosen else "zai"
+    svc_opts = "".join(
+        f"<option value='{pid}' {'selected' if pid == svc else ''}>"
+        f"{esc(_SERVICE_LABELS[pid])}</option>" for pid in EXTERNAL_IDS)
+    radios = (f"<label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='local' "
+              f"{'' if ext_chosen else 'checked'}> {esc(providers.PROVIDERS['local']['label'])}</label>"
+              f"<label style='margin-right:.6em'><input type='radio' name='llm_provider' value='openai' "
+              f"{'checked' if ext_chosen else ''}> OpenAI 互換 API</label>"
+              f"<select name='openai_service' id='openai-service'>{svc_opts}</select>")
     blocks = ""
     for pid in EXTERNAL_IDS:
         spec = providers.PROVIDERS[pid]
@@ -156,23 +171,31 @@ def _provider_card():
                      "（混雑（429）や最初の応答のタイムアウトのとき、この間隔で再試行します。"
                      "使い切ったら GLM-4.7-Flash → GLM-4.5-Flash（どちらも無料）にフォールバックし、"
                      "全画面のポップアップで知らせます。既定は5回・15秒）</div>")
+        elif pid == "compat":
+            extra = ("<p class='muted'>OpenRouter・OpenAI・自前の vLLM など、OpenAI 互換の "
+                     "/chat/completions と /models を持つ接続先に使えます（URL は https:// のみ）。</p>"
+                     "<p style='color:#e8a33a'><b>この接続先には、無料・有料の判定も課金の上限（課金ガード）も"
+                     "ありません。</b>どのモデルも「（無料）」「課金」の表示をせず、送信回数・トークンの上限で"
+                     "止めることもしません。料金と利用上限は、接続先のサービス側で確認・設定してください。</p>")
         else:
             plan = providers.sakura_plan()
             extra = ("<div class='row'>契約プラン <select name='sakura_plan'>"
                      f"<option value='free' {'selected' if plan == 'free' else ''}>無償プラン（月3,000リクエストまで）</option>"
                      f"<option value='paid' {'selected' if plan == 'paid' else ''}>従量課金プラン</option>"
                      "</select>（「（無料）」の表示はプランで決まります。分からなければ従量課金のままにしてください）</div>")
+        url_hint = (f"空欄なら既定：{spec['base_url']}" if spec['base_url']
+                    else "必須。例：https://openrouter.ai/api/v1")
         blocks += f"""
-        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
-        <legend>{esc(spec['label'])}</legend>
-        <div class='row'>接続先URL（空欄なら既定：{esc(spec['base_url'])}）<input type='text' name='{pid}_base_url' value="{esc(db.get_setting(providers.pkey(pid, 'base_url'), ''))}" placeholder="{esc(spec['base_url'])}"></div>
+        <fieldset class='svc-block' data-svc='{pid}' style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>OpenAI 互換 API：{esc(_SERVICE_LABELS[pid])}</legend>
+        <div class='row'>接続先URL（{esc(url_hint)}）<input type='text' name='{pid}_base_url' value="{esc(db.get_setting(providers.pkey(pid, 'base_url'), ''))}" placeholder="{esc(spec['base_url'] or 'https://')}"></div>
         <div class='row'>APIキー（{'設定済み' if has_key else '未設定'}／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='{pid}_api_key' value='' autocomplete='new-password'></div>
         <div class='row'>モデル {_model_select(pid, pid + '_model', db.get_setting(providers.pkey(pid, 'model'), '') or providers.default_model(pid))}</div>
         <div class='row'>2次修正用モデル {_model_select(pid, pid + '_revise_model', db.get_setting(providers.pkey(pid, 'revise_model'), ''), allow_same=True)}</div>
         <div class='row muted'>{_models_status(pid)}
         <button type='submit' name='models_refresh' value='{pid}'>保存してモデル一覧を取得</button></div>
         {extra}
-        {_limits_row(pid)}
+        {_limits_row(pid) if providers.has_billing_guard(pid) else ''}
         <div class='row'><label><input type='checkbox' name='{pid}_consent' value='1' {'checked' if providers.has_consent(pid) else ''}>
         <b>{esc(spec['label'])}への外部送信に同意します</b>（{esc(spec['label'])}を選んで保存するときは必須。外すと同意を取り消します）</label></div>
         </fieldset>"""
@@ -182,9 +205,24 @@ def _provider_card():
     <div class='card'><h2>接続先の選択</h2>
     <p>現在の接続先：{now}</p>
     <div class='row'>{radios}</div>
-    <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
+    <p class='muted'>既定はローカルです。OpenAI 互換 API（Z.ai・さくらの AI Engine・その他）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
     <p class='muted'>接続先・モデルの変更は、実行中のジョブには効かず、次のジョブから効きます（同意の取り消しだけは、実行中のジョブにも直ちに効き、外部への送信を止めます）。</p>
     {blocks}
+    <script>(function(){{
+      var sel=document.getElementById('openai-service');
+      if(!sel) return;
+      function show(){{
+        document.querySelectorAll('.svc-block').forEach(function(f){{
+          f.style.display = (f.getAttribute('data-svc')===sel.value) ? '' : 'none';
+        }});
+      }}
+      sel.addEventListener('change', function(){{
+        show();
+        var r=document.querySelector("input[name=llm_provider][value=openai]");
+        if(r) r.checked=true;
+      }});
+      show();
+    }})();</script>
     <p class='muted'>同意は接続先ごとに記録します（Z.ai に同意しても、さくらへの送信には別に同意が要ります）。外部の間は全ページ上部に「外部送信中」の帯が出ます。</p>
     </div>"""
 
@@ -227,6 +265,8 @@ def _usage_card():
     """課金の使用量（送信した回数・出力トークン）とリセット、さくらの今月の送信回数（#41 ④）。"""
     rows = ""
     for pid in EXTERNAL_IDS:
+        if not providers.has_billing_guard(pid):
+            continue  # その他の OpenAI 互換 API は数えない（課金ガードなし）
         calls, tokens = providers.billing_usage(pid)
         lim = providers.billing_limits(pid)
         lim_txt = f"（上限 {lim[0]:,} 回／{lim[1]:,} トークン）" if lim else "（上限：未設定）"
@@ -239,7 +279,7 @@ def _usage_card():
              f"{providers.SAKURA_FREE_MONTHLY:,}（無償枠の目安。アプリからの送信分だけを数えます。"
              f"無償プランでは {providers.SAKURA_WARN_AT:,} 回でポップアップで知らせます）</p>")
     return ("<div class='card'><h2>課金の使用量</h2>"
-            "<p class='muted'>課金モデルだけを数えます（無料モデル・ローカル・さくらの無償プランは数えません）。"
+            "<p class='muted'>課金モデルだけを数えます（無料モデル・ローカル・さくらの無償プラン・その他の OpenAI 互換 API は数えません）。"
             "再試行やフォールバックで送り直した分も1回と数え、出力トークンは応答の usage、"
             "取れない場合は受信した文字数から多めに見積もります。</p>" + rows + "</div>")
 
@@ -248,7 +288,7 @@ def _test_card():
     forms = ""
     for pid in EXTERNAL_IDS:
         how = ("無料モデルに固定の短い文を1回だけ送ります（max_tokens 16）" if pid == "zai"
-               else "モデル一覧（/models）を取得します（無償枠は消費しません）")
+               else "モデル一覧（/models）を取得します（生成はしないので課金・無償枠を消費しません）")
         forms += (f"<form method='post' action='/settings/test/{pid}' style='display:inline-block;margin-right:1em'>"
                   f"<button>{esc(providers.PROVIDERS[pid]['label'])} の接続テスト</button></form>"
                   f"<span class='muted'>{esc(how)}</span><br>")
@@ -456,14 +496,26 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   sakura_base_url: str = Form(""), sakura_api_key: str = Form(""),
                   sakura_model: str = Form(""), sakura_model_custom: str = Form(""),
                   sakura_revise_model: str = Form(""), sakura_revise_model_custom: str = Form(""),
-                  sakura_plan: str = Form(""), models_refresh: str = Form("")):
-    errs = _save_providers(llm_provider, {"zai": zai_consent, "sakura": sakura_consent}, {
+                  sakura_plan: str = Form(""), models_refresh: str = Form(""),
+                  openai_service: str = Form(""), compat_consent: str = Form(""),
+                  compat_base_url: str = Form(""), compat_api_key: str = Form(""),
+                  compat_model: str = Form(""), compat_model_custom: str = Form(""),
+                  compat_revise_model: str = Form(""), compat_revise_model_custom: str = Form(""),
+                  compat_limit_calls: str = Form(""), compat_limit_out_tokens: str = Form("")):
+    if llm_provider == "openai":
+        # 画面は「ローカル／OpenAI 互換 API＋サービス」。内部の接続先 ID は従来どおり zai／sakura／compat
+        llm_provider = openai_service if openai_service in EXTERNAL_IDS else "local"
+    errs = _save_providers(llm_provider, {"zai": zai_consent, "sakura": sakura_consent,
+                                          "compat": compat_consent}, {
         "zai": (zai_base_url, zai_api_key, zai_model, zai_model_custom,
                 zai_revise_model, zai_revise_model_custom),
         "sakura": (sakura_base_url, sakura_api_key, sakura_model, sakura_model_custom,
                    sakura_revise_model, sakura_revise_model_custom),
+        "compat": (compat_base_url, compat_api_key, compat_model, compat_model_custom,
+                   compat_revise_model, compat_revise_model_custom),
     }, zai_thinking, sakura_plan, {"zai": (zai_limit_calls, zai_limit_out_tokens),
-                                   "sakura": (sakura_limit_calls, sakura_limit_out_tokens)})
+                                   "sakura": (sakura_limit_calls, sakura_limit_out_tokens),
+                                   "compat": (compat_limit_calls, compat_limit_out_tokens)})
     if models_refresh in EXTERNAL_IDS:
         providers.refresh_models(models_refresh)  # 「保存してモデル一覧を取得」（保存後の URL・キーで）
     # 混雑時の再試行（#41 ③）。欄の無い旧い送信や数字以外では変えない
@@ -617,6 +669,9 @@ def _save_providers(choice, consents, fields, zai_thinking, sakura_plan, limits=
     db.set_setting(providers.pkey("zai", "thinking"), "1" if zai_thinking == "1" else "0")
     if choice not in providers.PROVIDERS or not providers.PROVIDERS[choice].get("selectable"):
         choice = "local"
+    if choice == "compat" and not (providers.base_url("compat") and providers.model("compat")):
+        choice = "local"
+        errs.append("compat_incomplete")
     if providers.is_external(choice) and not providers.has_consent(choice):
         choice = "local"
         errs.append("consent")
@@ -646,7 +701,9 @@ def _connection_test(pid):
     base = providers.base_url(pid)
     headers = llm._external_headers(pid)
     try:
-        if pid == "sakura":
+        if pid != "zai":
+            if not base:
+                return False, "接続先 URL が未設定です（入力して保存してから試してください）。"
             r = httpx.get(providers.join_url(base, spec["models_path"]), headers=headers, timeout=15)
             what = "モデル一覧を取得できました"
         else:
@@ -660,7 +717,7 @@ def _connection_test(pid):
     except httpx.HTTPError as e:
         return False, f"接続できませんでした（{type(e).__name__}）。URL とネットワークを確認してください。"
     if r.status_code == 200:
-        if pid == "sakura":
+        if pid != "zai":
             # 接続テストで取った一覧をそのまま控える（もう1回送らない）
             try:
                 ids = providers.parse_models_response(r.json())

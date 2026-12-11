@@ -80,12 +80,12 @@ h1{margin-top:.2em}
     
     <div class='card'><h2>接続先の選択</h2>
     <p>現在の接続先：ローカル LLM（XeStrata）</p>
-    <div class='row'><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='local' checked> ローカル LLM（XeStrata）</label><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='zai' > Z.ai</label><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='sakura' > さくらの AI Engine</label></div>
-    <p class='muted'>既定はローカルです。外部（Z.ai・さくらの AI Engine）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
+    <div class='row'><label style='margin-right:1.2em'><input type='radio' name='llm_provider' value='local' checked> ローカル LLM（XeStrata）</label><label style='margin-right:.6em'><input type='radio' name='llm_provider' value='openai' > OpenAI 互換 API</label><select name='openai_service' id='openai-service'><option value='zai' selected>Z.ai（プリセット）</option><option value='sakura' >さくらの AI Engine（プリセット）</option><option value='compat' >その他（URL を指定）</option></select></div>
+    <p class='muted'>既定はローカルです。OpenAI 互換 API（Z.ai・さくらの AI Engine・その他）を選ぶと、作品の設定・資料・本文を含むプロンプトがインターネット上の接続先へ送られます。</p>
     <p class='muted'>接続先・モデルの変更は、実行中のジョブには効かず、次のジョブから効きます（同意の取り消しだけは、実行中のジョブにも直ちに効き、外部への送信を止めます）。</p>
     
-        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
-        <legend>Z.ai</legend>
+        <fieldset class='svc-block' data-svc='zai' style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>OpenAI 互換 API：Z.ai（プリセット）</legend>
         <div class='row'>接続先URL（空欄なら既定：https://api.z.ai/api/paas/v4）<input type='text' name='zai_base_url' value="" placeholder="https://api.z.ai/api/paas/v4"></div>
         <div class='row'>APIキー（未設定／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='zai_api_key' value='' autocomplete='new-password'></div>
         <div class='row'>モデル <select name='zai_model'><option value='glm-4.7-flash' selected>GLM-4.7-Flash（無料）</option><option value='glm-4.5-flash' >GLM-4.5-Flash（無料）</option><option value='glm-5.3-flash' >GLM-5.3-Flash（課金：100万トークンあたり 入力 $0.15／出力 $0.50、料金確認日 2026-12-02）</option><option value='glm-5.3-flashx' >GLM-5.3-FlashX（課金：100万トークンあたり 入力 $0.37／出力 $1.25、料金確認日 2026-12-02）</option><option value='glm-5.4' >GLM-5.4（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='glm-5.3' >GLM-5.3（課金：100万トークンあたり 入力 $1.40／出力 $4.40、料金確認日 2026-12-02）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='zai_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
@@ -97,8 +97,8 @@ h1{margin-top:.2em}
         <div class='row'><label><input type='checkbox' name='zai_consent' value='1' >
         <b>Z.aiへの外部送信に同意します</b>（Z.aiを選んで保存するときは必須。外すと同意を取り消します）</label></div>
         </fieldset>
-        <fieldset style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
-        <legend>さくらの AI Engine</legend>
+        <fieldset class='svc-block' data-svc='sakura' style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>OpenAI 互換 API：さくらの AI Engine（プリセット）</legend>
         <div class='row'>接続先URL（空欄なら既定：https://api.ai.sakura.ad.jp/v1）<input type='text' name='sakura_base_url' value="" placeholder="https://api.ai.sakura.ad.jp/v1"></div>
         <div class='row'>APIキー（未設定／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='sakura_api_key' value='' autocomplete='new-password'></div>
         <div class='row'>モデル <select name='sakura_model'><option value='gpt-oss-120b' selected>gpt-oss-120b（従量課金プランでは課金対象）</option><option value='__custom__' >その他（手入力・課金の可能性あり）</option></select> <input type='text' name='sakura_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
@@ -110,6 +110,34 @@ h1{margin-top:.2em}
         <div class='row'><label><input type='checkbox' name='sakura_consent' value='1' >
         <b>さくらの AI Engineへの外部送信に同意します</b>（さくらの AI Engineを選んで保存するときは必須。外すと同意を取り消します）</label></div>
         </fieldset>
+        <fieldset class='svc-block' data-svc='compat' style='margin:.6em 0;border:1px solid #444;border-radius:6px;padding:.4em .8em'>
+        <legend>OpenAI 互換 API：その他（URL を指定）</legend>
+        <div class='row'>接続先URL（必須。例：https://openrouter.ai/api/v1）<input type='text' name='compat_base_url' value="" placeholder="https://"></div>
+        <div class='row'>APIキー（未設定／空欄なら変更しません。キーは画面に再表示せず、バックアップにも含めません）<input type='password' name='compat_api_key' value='' autocomplete='new-password'></div>
+        <div class='row'>モデル <select name='compat_model'><option value='__custom__' >その他（手入力）</option></select> <input type='text' name='compat_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row'>2次修正用モデル <select name='compat_revise_model'><option value='' selected>通常のモデルと同じ</option><option value='__custom__' >その他（手入力）</option></select> <input type='text' name='compat_revise_model_custom' maxlength='100' style='max-width:16em' placeholder='手入力のモデル名' value=""></div>
+        <div class='row muted'>モデル一覧：未取得（API キーを保存すると自動で取得します）。 無料・有料の判定はしません。
+        <button type='submit' name='models_refresh' value='compat'>保存してモデル一覧を取得</button></div>
+        <p class='muted'>OpenRouter・OpenAI・自前の vLLM など、OpenAI 互換の /chat/completions と /models を持つ接続先に使えます（URL は https:// のみ）。</p><p style='color:#e8a33a'><b>この接続先には、無料・有料の判定も課金の上限（課金ガード）もありません。</b>どのモデルも「（無料）」「課金」の表示をせず、送信回数・トークンの上限で止めることもしません。料金と利用上限は、接続先のサービス側で確認・設定してください。</p>
+        
+        <div class='row'><label><input type='checkbox' name='compat_consent' value='1' >
+        <b>その他の OpenAI 互換 APIへの外部送信に同意します</b>（その他の OpenAI 互換 APIを選んで保存するときは必須。外すと同意を取り消します）</label></div>
+        </fieldset>
+    <script>(function(){
+      var sel=document.getElementById('openai-service');
+      if(!sel) return;
+      function show(){
+        document.querySelectorAll('.svc-block').forEach(function(f){
+          f.style.display = (f.getAttribute('data-svc')===sel.value) ? '' : 'none';
+        });
+      }
+      sel.addEventListener('change', function(){
+        show();
+        var r=document.querySelector("input[name=llm_provider][value=openai]");
+        if(r) r.checked=true;
+      });
+      show();
+    })();</script>
     <p class='muted'>同意は接続先ごとに記録します（Z.ai に同意しても、さくらへの送信には別に同意が要ります）。外部の間は全ページ上部に「外部送信中」の帯が出ます。</p>
     </div>
     <div class='card'><h2>接続先（ローカルの推論サーバー）</h2>
@@ -222,8 +250,8 @@ h1{margin-top:.2em}
       check();
     })();
     </script>
-    <div class='card'><h2>課金の使用量</h2><p class='muted'>課金モデルだけを数えます（無料モデル・ローカル・さくらの無償プランは数えません）。再試行やフォールバックで送り直した分も1回と数え、出力トークンは応答の usage、取れない場合は受信した文字数から多めに見積もります。</p><p><b>Z.ai</b>：課金モデルへの送信 0 回・出力 0 トークン（上限：未設定） <form method='post' action='/settings/usage/zai/reset' style='display:inline' onsubmit="return confirm('Z.ai の課金の使用量を0に戻しますか？')"><button>使用量をリセット</button></form></p><p><b>さくらの AI Engine</b>：課金モデルへの送信 0 回・出力 0 トークン（上限：未設定） <form method='post' action='/settings/usage/sakura/reset' style='display:inline' onsubmit="return confirm('さくらの AI Engine の課金の使用量を0に戻しますか？')"><button>使用量をリセット</button></form></p><p>さくらの AI Engine：今月の送信 0／3,000（無償枠の目安。アプリからの送信分だけを数えます。無償プランでは 2,700 回でポップアップで知らせます）</p></div>
-    <div class='card'><h2>外部の接続テスト</h2><p>保存済みの URL・API キーで接続を確かめます（先に保存してください）。</p><form method='post' action='/settings/test/zai' style='display:inline-block;margin-right:1em'><button>Z.ai の接続テスト</button></form><span class='muted'>無料モデルに固定の短い文を1回だけ送ります（max_tokens 16）</span><br><form method='post' action='/settings/test/sakura' style='display:inline-block;margin-right:1em'><button>さくらの AI Engine の接続テスト</button></form><span class='muted'>モデル一覧（/models）を取得します（無償枠は消費しません）</span><br></div>
+    <div class='card'><h2>課金の使用量</h2><p class='muted'>課金モデルだけを数えます（無料モデル・ローカル・さくらの無償プラン・その他の OpenAI 互換 API は数えません）。再試行やフォールバックで送り直した分も1回と数え、出力トークンは応答の usage、取れない場合は受信した文字数から多めに見積もります。</p><p><b>Z.ai</b>：課金モデルへの送信 0 回・出力 0 トークン（上限：未設定） <form method='post' action='/settings/usage/zai/reset' style='display:inline' onsubmit="return confirm('Z.ai の課金の使用量を0に戻しますか？')"><button>使用量をリセット</button></form></p><p><b>さくらの AI Engine</b>：課金モデルへの送信 0 回・出力 0 トークン（上限：未設定） <form method='post' action='/settings/usage/sakura/reset' style='display:inline' onsubmit="return confirm('さくらの AI Engine の課金の使用量を0に戻しますか？')"><button>使用量をリセット</button></form></p><p>さくらの AI Engine：今月の送信 0／3,000（無償枠の目安。アプリからの送信分だけを数えます。無償プランでは 2,700 回でポップアップで知らせます）</p></div>
+    <div class='card'><h2>外部の接続テスト</h2><p>保存済みの URL・API キーで接続を確かめます（先に保存してください）。</p><form method='post' action='/settings/test/zai' style='display:inline-block;margin-right:1em'><button>Z.ai の接続テスト</button></form><span class='muted'>無料モデルに固定の短い文を1回だけ送ります（max_tokens 16）</span><br><form method='post' action='/settings/test/sakura' style='display:inline-block;margin-right:1em'><button>さくらの AI Engine の接続テスト</button></form><span class='muted'>モデル一覧（/models）を取得します（生成はしないので課金・無償枠を消費しません）</span><br><form method='post' action='/settings/test/compat' style='display:inline-block;margin-right:1em'><button>その他の OpenAI 互換 API の接続テスト</button></form><span class='muted'>モデル一覧（/models）を取得します（生成はしないので課金・無償枠を消費しません）</span><br></div>
     <div class='card'><h2>データのバックアップ／復元</h2>
     <p>作品・設定・用語DBはすべてボリューム（/data と /works）に保存されるため、コンテナを再構築しても
     ボリュームを引き継げばデータはそのまま残ります。別の環境へ移す場合や、ボリュームごと作り直す場合に備えて、

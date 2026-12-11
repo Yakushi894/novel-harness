@@ -56,7 +56,23 @@ PROVIDERS = {
         "error_style": "openai",
         "selectable": True,
     },
+    # 任意の OpenAI 互換 API（OpenRouter・OpenAI・自前の vLLM など）。料金表を持たないため、
+    # 例外なく「無料・有料の判定なし」「課金ガード（上限）なし」（オーナー判断）。
+    # 料金は利用者が接続先で確かめる。URL は利用者が入れる（既定なし）
+    "compat": {
+        "label": "その他の OpenAI 互換 API",
+        "external": True,
+        "base_url": "",
+        "chat_path": "/chat/completions",
+        "models_path": "/models",
+        "slots_path": None,
+        "error_style": "openai",
+        "selectable": True,
+    },
 }
+
+# OpenAI 互換 API としてまとめて見せる接続先（Z.ai・さくらはプリセット。#41 の専用処理は ID で効く）
+OPENAI_COMPAT_IDS = ("zai", "sakura", "compat")
 
 # ctx：文脈長（トークン）／max_out：max_tokens の合法な上限（Phase 0 の実測。
 # 範囲外は HTTP 400／業務コード 1210）。思考トークンも max_out に含まれる。
@@ -84,6 +100,7 @@ MODELS = {
         {"id": "gpt-oss-120b", "label": "gpt-oss-120b", "quota": True,
          "ctx": None, "max_out": None, "thinking": "forced"},
     ],
+    "compat": [],  # カタログなし：取得した一覧か手入力。無料・有料の判定はしない
 }
 
 
@@ -151,6 +168,8 @@ def active_provider_id():
         return "local"
     if spec.get("external") and not has_consent(pid):
         return "local"
+    if spec.get("external") and not base_url(pid):
+        return "local"  # URL の無い「その他の OpenAI 互換 API」へは送らない
     return pid
 
 
@@ -213,8 +232,8 @@ def revise_model(pid):
 # 外部の接続先の GET <base_url>/models を呼び、取得したモデル ID を設定に控える。
 # 呼ぶのは「API キーを保存したとき」「設定画面を開いて控えが古いとき（裏で）」
 # 「接続テスト」「一覧の更新ボタン」。/models は生成ではないので課金・無償枠を消費しない。
-# 取得したモデルでもカタログに無いものは、従来の手入力と同じく「課金の可能性あり」扱い
-# （is_free は False のまま）。料金の安全側の判定は変えない。
+# Z.ai・さくらでは、取得したモデルでもカタログに無いものは、従来の手入力と同じく
+# 「課金の可能性あり」扱い（is_free は False のまま）。料金の安全側の判定は変えない。
 #   prov:<id>:models_cache       … 取得したモデル ID の JSON 配列
 #   prov:<id>:models_fetched_at  … 最後に取得できた時刻（UNIX 秒）
 #   prov:<id>:models_error       … 最後の取得の失敗理由（成功で空に戻す）
@@ -290,6 +309,8 @@ def refresh_models(pid, timeout=10):
     key = api_key(pid)
     if not key:
         return False, "API キーが未設定のため、モデル一覧を取得できません。"
+    if not base_url(pid):
+        return False, "接続先 URL が未設定のため、モデル一覧を取得できません。"
     try:
         r = httpx.get(join_url(base_url(pid), spec["models_path"]), timeout=timeout,
                       headers={"Authorization": f"Bearer {key}"})
@@ -456,8 +477,16 @@ def is_billable(pid, model_id):
 
     ローカルと無料モデル（Z.ai の GLM-4.7/4.5-Flash、さくらの無償プランの対象モデル）は対象外。
     カタログに無い手入力のモデルは課金の可能性ありとして対象にする。
+    その他の OpenAI 互換 API（compat）は、無料・有料の判定をせず課金ガードもかけない（例外なし）。
     """
+    if not has_billing_guard(pid):
+        return False
     return is_external(pid) and not is_free(pid, model_id)
+
+
+def has_billing_guard(pid):
+    """無料・有料の判定と課金の上限を持つ接続先か（Z.ai・さくら。compat は持たない）。"""
+    return pid in ("zai", "sakura")
 
 
 def is_sakura_free(pid):
