@@ -12,6 +12,7 @@ import contextvars
 import json
 import os
 import re
+import threading
 import time
 
 import httpx
@@ -378,14 +379,56 @@ def _report_usage(j, max_tokens, req_chars=0):
         pass
 
 
-_MODEL_CACHE = {"at": 0.0, "value": None}
+_MODEL_CACHE = {"at": 0.0, "value": None, "busy": False}
+_PROBE_LOCK = threading.Lock()
 
 
-def loaded_model():
+def _probe(cache, ttl, fetch, nonblocking):
+    """推論サーバーへの状態確認（/v1/models・/slots）をキャッシュ付きで行う。
+
+    nonblocking=True（画面の表示用）では、キャッシュが古くても前回の値をすぐ返し、
+    取り直しは裏のスレッドで1本だけ走らせる。推論サーバーが長いプロンプトの
+    読み込みなどで応答しないとき、ページを開くたびにタイムアウトまで待たせないため。
+    まだ一度も確かめていない（起動直後）ときだけは、その場で確かめる。
+    nonblocking=False（モデル切替の検知など）は従来どおり、その場で確かめる。
+    """
+    now = time.time()
+    if now - cache["at"] < ttl:
+        return cache["value"]
+    if nonblocking and cache["at"] > 0:
+        with _PROBE_LOCK:
+            start = not cache["busy"]
+            cache["busy"] = True
+        if start:
+            def run():
+                try:
+                    v = fetch()
+                    cache.update(at=time.time(), value=v)
+                finally:
+                    cache["busy"] = False
+            threading.Thread(target=run, daemon=True).start()
+        return cache["value"]
+    value = fetch()
+    cache.update(at=time.time(), value=value)
+    return value
+
+
+def _fetch_loaded_model():
+    try:
+        r = httpx.get(_models_url(), headers=_headers(), timeout=2)
+        r.raise_for_status()
+        data = r.json().get("data", [])
+        return str(data[0].get("id", "")) if data else ""
+    except Exception:
+        return None
+
+
+def loaded_model(nonblocking=False):
     """現在ロードされているモデルIDを返す。サーバーに届かない場合は None、
     届くがモデル未ロードの場合は ""。
     結果は10秒キャッシュし、確認のタイムアウトも2秒に絞る。推論サーバーが
-    落ちているときに、画面表示のたびに接続待ちで固まらないようにするため。"""
+    落ちているときに、画面表示のたびに接続待ちで固まらないようにするため。
+    画面からは nonblocking=True で呼ぶ（_probe を参照）。"""
     if MOCK:
         return os.environ.get("MOCK_LOADED_MODEL", "mock-q3")
     pid = providers.active_provider_id()
@@ -395,19 +438,7 @@ def loaded_model():
         return providers.display_model(pid)
     if not base_url():
         return None
-    now = time.time()
-    if now - _MODEL_CACHE["at"] < 10:
-        return _MODEL_CACHE["value"]
-    value = None
-    try:
-        r = httpx.get(_models_url(), headers=_headers(), timeout=2)
-        r.raise_for_status()
-        data = r.json().get("data", [])
-        value = str(data[0].get("id", "")) if data else ""
-    except Exception:
-        value = None
-    _MODEL_CACHE.update(at=now, value=value)
-    return value
+    return _probe(_MODEL_CACHE, 10, _fetch_loaded_model, nonblocking)
 
 
 # 外部の2次修正中だけ、使うモデルを差し替える（pipeline が .set() して戻す）。
@@ -457,29 +488,10 @@ def current_model():
     return m if m else "strata"
 
 
-_SLOTS_CACHE = {"at": 0.0, "value": None}
+_SLOTS_CACHE = {"at": 0.0, "value": None, "busy": False}
 
 
-def slots_status():
-    """GET /slots の実測：推論サーバーが今保持しているコンテキスト量。
-    {"n_prompt_tokens": 使用量, "n_ctx": 窓, "is_processing": 処理中か} を返す。
-    モデル未ロード（空リスト）の場合は n_ctx=0 で返す。サーバーに届かない、
-    または /slots が無い・形式が違う場合は None（表示側は前回値にフォールバック）。
-    結果は5秒キャッシュし、タイムアウトは2秒（表示を待たせないため）。"""
-    if MOCK:
-        try:
-            return {"n_prompt_tokens": int(os.environ.get("MOCK_SLOTS_PROMPT", "0") or 0),
-                    "n_ctx": int(os.environ.get("MOCK_SLOTS_CTX", "262144") or 0),
-                    "is_processing": os.environ.get("MOCK_SLOTS_BUSY", "") == "1"}
-        except ValueError:
-            return None
-    if providers.external_active():
-        return None  # 外部に /slots は無い（表示側は推定値にフォールバック）
-    if not base_url():
-        return None
-    now = time.time()
-    if now - _SLOTS_CACHE["at"] < 5:
-        return _SLOTS_CACHE["value"]
+def _fetch_slots():
     value = None
     try:
         r = httpx.get(_slots_url(), headers=_headers(), timeout=2)
@@ -497,8 +509,27 @@ def slots_status():
                              "is_processing": bool(s.get("is_processing"))}
     except Exception:
         value = None
-    _SLOTS_CACHE.update(at=now, value=value)
     return value
+
+
+def slots_status(nonblocking=False):
+    """GET /slots の実測：推論サーバーが今保持しているコンテキスト量。
+    {"n_prompt_tokens": 使用量, "n_ctx": 窓, "is_processing": 処理中か} を返す。
+    モデル未ロード（空リスト）の場合は n_ctx=0 で返す。サーバーに届かない、
+    または /slots が無い・形式が違う場合は None（表示側は前回値にフォールバック）。
+    結果は5秒キャッシュし、タイムアウトは2秒（表示を待たせないため）。"""
+    if MOCK:
+        try:
+            return {"n_prompt_tokens": int(os.environ.get("MOCK_SLOTS_PROMPT", "0") or 0),
+                    "n_ctx": int(os.environ.get("MOCK_SLOTS_CTX", "262144") or 0),
+                    "is_processing": os.environ.get("MOCK_SLOTS_BUSY", "") == "1"}
+        except ValueError:
+            return None
+    if providers.external_active():
+        return None  # 外部に /slots は無い（表示側は推定値にフォールバック）
+    if not base_url():
+        return None
+    return _probe(_SLOTS_CACHE, 5, _fetch_slots, nonblocking)
 
 
 # chat(body=True) で呼ばれた本文系呼び出しの間だけ True（#8：ContextVar 化）。
