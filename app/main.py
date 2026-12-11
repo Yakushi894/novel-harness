@@ -190,8 +190,18 @@ async def auth_mw(request: Request, call_next):
     if request.method in _STATE_METHODS and not _origin_ok(request):
         return PlainTextResponse("Forbidden: origin mismatch", status_code=403)
     if request.url.path in ("/login", "/health") or authed(request):
+        if (db.SCHEMA_TOO_NEW and request.method in _STATE_METHODS
+                and request.url.path not in _READONLY_ALLOWED):
+            return PlainTextResponse(_READONLY_MSG, status_code=409)
         return await call_next(request)
     return RedirectResponse("/login", status_code=303)
+
+
+# DB がアプリより新しい版のときは「閲覧のみ」：書き込みの操作を止める（#12 の文言と挙動を一致）。
+# ログインと、古いバックアップへ戻すための復元（新しい版の DB は検証で拒否される）だけ通す
+_READONLY_ALLOWED = ("/login", "/restore")
+_READONLY_MSG = ("DB がこのアプリより新しい版のため、閲覧のみで起動しています。"
+                 "この操作はできません。アプリ（コンテナイメージ）を新しい版に更新してください。")
 
 
 @app.get("/health")
