@@ -163,3 +163,83 @@ def test_readonly_mode_rejects_writes(monkeypatch):
 def test_writes_allowed_normally():
     r = _client().post("/settings", data={"llm_provider": "local"}, follow_redirects=False)
     assert r.status_code == 303
+
+
+# --- OpenAI 互換 API（Z.ai・さくらはプリセット、その他は例外なく課金扱い） ----------
+
+def _compat_form(**kw):
+    base = {"llm_provider": "openai", "openai_service": "compat", "sakura_plan": "paid",
+            "zai_model": "glm-4.7-flash", "compat_base_url": "https://llm.example/v1",
+            "compat_api_key": "sk-compat", "compat_model": "__custom__",
+            "compat_model_custom": "my-model", "compat_consent": "1"}
+    base.update(kw)
+    return base
+
+
+def test_openai_radio_maps_to_preset_service():
+    r = _client().post("/settings", data={"llm_provider": "openai", "openai_service": "zai",
+                                          "zai_model": "glm-4.7-flash", "zai_api_key": "k",
+                                          "zai_consent": "1", "sakura_plan": "paid"},
+                       follow_redirects=False)
+    assert r.status_code == 303 and "err" not in r.headers["location"]
+    assert providers.active_provider_id() == "zai"
+
+
+def test_compat_has_no_billing_guard():
+    """その他の OpenAI 互換 API は例外なく、無料・有料の判定も課金の上限もない。"""
+    assert not providers.is_billable("compat", "gpt-4o")
+    assert not providers.is_free("compat", "gpt-4o")  # 「（無料）」とも表示しない
+    assert providers.model_label("compat", "gpt-4o") == "gpt-4o"
+    r = _client().post("/settings", data=_compat_form(), follow_redirects=False)  # 上限なしで使える
+    assert "err" not in r.headers["location"]
+    assert providers.active_provider_id() == "compat"
+    assert providers.model("compat") == "my-model"
+    assert "外部送信中：その他の OpenAI 互換 API" in providers.banner_text()
+    page = _client().get("/settings").text
+    assert "無料・有料の判定も課金の上限（課金ガード）もありません" in page
+    assert "name='compat_limit_calls'" not in page
+    assert "/settings/usage/compat/reset" not in page
+
+
+def test_compat_send_skips_billing_guard(monkeypatch):
+    import llm
+    db.set_setting("prov:compat:usage_calls", "0")
+    providers.count_send("compat", providers.is_billable("compat", "x"))
+    assert providers.billing_usage("compat") == (0, 0)
+    assert providers.billing_limits("compat") is None
+
+
+def test_compat_needs_url_and_https():
+    r = _client().post("/settings", data=_compat_form(compat_base_url="", compat_limit_calls="1",
+                                                      compat_limit_out_tokens="1"),
+                       follow_redirects=False)
+    assert "compat_incomplete" in r.headers["location"]
+    assert providers.active_provider_id() == "local"
+    r = _client().post("/settings", data=_compat_form(compat_base_url="http://llm.example/v1"),
+                       follow_redirects=False)
+    assert "url" in r.headers["location"]
+    assert providers.base_url("compat") == ""
+
+
+def test_compat_connection_test_fetches_models(monkeypatch):
+    db.set_setting("prov:compat:api_key", "sk-compat")
+    db.set_setting("prov:compat:base_url", "https://llm.example/v1")
+    calls = []
+    _fake_models(monkeypatch, ["m1", "m2"], calls=calls)
+    html = _client().post("/settings/test/compat").text
+    assert "接続OK" in html and "sk-compat" not in html
+    assert calls[0]["url"] == "https://llm.example/v1/models"
+    assert providers.fetched_models("compat") == ["m1", "m2"]
+    page = _client().get("/settings").text
+    assert "m1（自動取得）" in page and "m1（自動取得・課金" not in page
+    assert "OpenAI 互換 API：その他（URL を指定）" in page
+
+
+def test_compat_key_not_in_backup():
+    db.set_setting("prov:compat:api_key", "sk-compat-secret-123")
+    import io
+    import zipfile
+    r = _client().get("/backup")
+    assert r.status_code == 200
+    raw = zipfile.ZipFile(io.BytesIO(r.content)).read("harness.db")
+    assert b"sk-compat-secret-123" not in raw

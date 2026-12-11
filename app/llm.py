@@ -1236,7 +1236,7 @@ def _chat_external(pid, model, system, user, max_tokens, temperature, timeout_s,
 
 # 接続先 ID → 送受信の関数
 _TRANSPORTS = {"local": _transport_local, "zai": _transport_external,
-               "sakura": _transport_external}
+               "sakura": _transport_external, "compat": _transport_external}
 
 
 def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
