@@ -59,7 +59,7 @@ def _phase_text(work_id) -> str:
 
 def _loaded_model_html() -> str:
     """ロード中モデルの表示。推論サーバーに届かない場合は「接続が切れています」と出す。"""
-    m = llm.loaded_model()
+    m = llm.loaded_model(nonblocking=True)
     if m is None:
         return "<span style='color:#e86a6a;font-weight:600'>接続が切れています</span>"
     if m == "":
@@ -117,7 +117,7 @@ def _sidebar_status() -> str:
                     pass
         age = max(0, int(_time.time() - last)) if last else None
         stale = run is None and (age is None or age >= 1800)
-        slots = llm.slots_status()
+        slots = llm.slots_status(nonblocking=True)
         if slots is not None and slots.get("n_ctx"):
             used = int(slots.get("n_prompt_tokens") or 0)
             total = int(slots["n_ctx"])
