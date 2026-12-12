@@ -4,14 +4,14 @@
 人間向けの使い方は `README.md`、設計と版ごとの変更履歴は `DESIGN.md`（版ごとに節を追加していく）を見てください。
 この文書には「どう作るか・どう検証するか・どうリリースするか」の手順と、踏みやすい地雷を集約します。
 
-最終更新：2026-12-05（v3.9 時点）
+最終更新：2026-12-11（v3.10 時点）
 
 ---
 
 ## 1. プロジェクト概要
 
 - 目的：小説の長編生成を全ローカルで回すための司令塔コンテナ。
-- 構成：Synology NAS 上の Docker コンテナ（このリポジトリ）が常時稼働し、LAN 内の推論 PC（Intel Arc Pro B60）で動く **XeStrata**（Qwen3.8-Flash-Next）を HTTP API で呼ぶ。既定は全ローカル完結（BAN リスク回避）。v3.0 から、設定で同意した場合に限り外部 API（Z.ai／さくらの AI Engine）も選べる（#41）。
+- 構成：Synology NAS 上の Docker コンテナ（このリポジトリ）が常時稼働し、LAN 内の推論 PC（Intel Arc Pro B60）で動く **XeStrata**（Qwen3.8-Flash-Next）を HTTP API で呼ぶ。既定は全ローカル完結（BAN リスク回避）。v3.0 から、設定で同意した場合に限り外部 API（Z.ai／さくらの AI Engine）も選べる（#41）。v3.10 からは任意の OpenAI 互換 API（compat）も追加でき、外部のモデル一覧は /models から自動取得する（PR #64・#65）。compat には無料・有料の判定も課金ガードも持たせない（オーナー判断）。
 - 本番は DS1621、ビルドと検証は DediRock VPS 上の Virtual DSM（vDSM）で行い、Docker Hub 経由で本番へ配る。
 - 工程フロー（固定・直線）：
   1. 素材・設定の入力（続き作品の場合はアップロード文書が「第0章」になる）
@@ -84,7 +84,7 @@ DB_PATH=<data_dir>/harness.db WORKS_DIR=<works_dir> MOCK_LLM=1 \
 - テストは `MOCK_LLM=1` ＋一時ディレクトリの DB / works で独立して走る（本番データには触れない）。土台は `tests/conftest.py`（env の差し替えは app モジュールの import 前に行う。`DB_PATH` 等は import 時に読まれるため）。
 - スモークテスト（`tests/test_smoke.py`）は TestClient の起動でワーカーも立ち上がるため、ファイル名順で最後に実行される前提。他の単体テストはワーカー不在を前提に書くこと。
 - 新しい不具合を直したら、再発防止のテストを `tests/` に追加するのが望ましい。
-- 現在 **299 件**（v3.9 時点）。主な追加分：test_job_status（#22）／test_path_guard（#26）／test_glossary_filename（#27）／test_input_validation（#25）／test_host_allowlist（#28）／パーサー文面保存とリトライ分類（v2.8、PR #36）／復元の書き戻し失敗（v2.9、#37）／test_providers（v2.10、#41 PR ①）／test_external_provider・test_external_settings（v3.0、#41 PR ②）／#44〜#48 の修正テスト（v3.1、PR #53）／test_restore_recovery（v3.2、PR #56）／test_search_sources・test_search_settings・test_web_search_default（v3.3、PR #57）／test_term_check（v3.4、PR #58）／test_fallback_popup・test_popup_routes（v3.5、PR #60）／test_billing_guard・test_billing_settings（v3.6、PR #62）／test_erotic_off（v3.7、#63）／test_job_phase（v3.9）。
+- 現在 **316 件**（v3.10 時点）。主な追加分：test_job_status（#22）／test_path_guard（#26）／test_glossary_filename（#27）／test_input_validation（#25）／test_host_allowlist（#28）／パーサー文面保存とリトライ分類（v2.8、PR #36）／復元の書き戻し失敗（v2.9、#37）／test_providers（v2.10、#41 PR ①）／test_external_provider・test_external_settings（v3.0、#41 PR ②）／#44〜#48 の修正テスト（v3.1、PR #53）／test_restore_recovery（v3.2、PR #56）／test_search_sources・test_search_settings・test_web_search_default（v3.3、PR #57）／test_term_check（v3.4、PR #58）／test_fallback_popup・test_popup_routes（v3.5、PR #60）／test_billing_guard・test_billing_settings（v3.6、PR #62）／test_erotic_off（v3.7、#63）／test_job_phase（v3.9）／test_model_autofetch（v3.10、PR #64・#65）。
 
 ### 3.4 検証の原則
 

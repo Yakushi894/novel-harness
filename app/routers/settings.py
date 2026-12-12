@@ -302,7 +302,7 @@ def settings_form(err: str = ""):
     _auto_refresh_models()
     cur_url = db.get_setting("strata_base_url", "") or llm.ENV_BASE_URL
     has_key = bool(db.get_setting("strata_api_key", "") or llm.ENV_API_KEY)
-    loaded = llm.loaded_model()
+    loaded = llm.loaded_model(nonblocking=True)
     if llm.MOCK:
         conn = "モックモード"
     elif providers.external_active():
