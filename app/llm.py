@@ -1061,7 +1061,7 @@ def _transport_external(payload, model, max_tokens, timeout_s, progress=None, ph
 
 
 def _check_truncation(j, content, phase):
-    """finish_reason: length の検出（仕様34。外部のみ・ローカルは別 PR）。
+    """finish_reason: length の検出（仕様34。外部・ローカル共通）。
 
     本文が空なら OutputTruncatedError で失敗させる（空の章を完成扱いにしない）。
     途中まであれば、本文系の呼び出しに限りお知らせで知らせる（「続き」で埋める）。
@@ -1327,6 +1327,7 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
     content, think = _split_thinking(j["choices"][0]["message"])
     LAST_THINKING.set(think)
     _check_loops(content, think)
+    _check_truncation(j, content, phase)
     _check_empty_body(content)
     if progress:
         try:
