@@ -429,3 +429,45 @@ def test_empty_continuation_counts_as_stall(monkeypatch):
     with pytest.raises(RuntimeError, match="最低文字数に届きませんでした"):
         pipeline.ensure_min_chars({"id": 0}, w, ch, "書き出し")
     assert len(calls) == 2  # 空の書き足しは「進まなかった回」として2回で打ち切る
+
+
+def test_local_finish_length_partial_body_notifies(monkeypatch):
+    # ローカル（XeStrata）でも finish_reason: length を拾う（仕様34のローカル適用）。
+    # ストリーミング経路は _stream.finish_reason に入る
+    monkeypatch.setattr(llm, "base_url", lambda: "http://local.test")
+    got = []
+    llm.TRUNCATION_NOTICE.set(lambda phase, chars: got.append((phase, chars)))
+
+    def fake(payload, model, max_tokens, timeout_s, progress=None, **kw):
+        return {"choices": [{"message": {"content": "途中まで"}}],
+                "_stream": {"finish_reason": "length"}}
+
+    monkeypatch.setattr(llm, "_chat_streaming", fake)
+    assert llm.chat("m", "s", "u", body=True, phase="第1章 本文を生成中") == "途中まで"
+    assert got == [("第1章 本文を生成中", 4)]
+
+
+def test_local_finish_length_with_empty_body_fails(monkeypatch):
+    # 一括受信フォールバック経路は choices[0].finish_reason に入る
+    monkeypatch.setattr(llm, "base_url", lambda: "http://local.test")
+
+    def fake(payload, model, max_tokens, timeout_s, progress=None, **kw):
+        return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
+
+    monkeypatch.setattr(llm, "_chat_streaming", fake)
+    with pytest.raises(llm.OutputTruncatedError):
+        llm.chat("m", "s", "u", body=True)
+
+
+def test_local_finish_stop_does_not_notify(monkeypatch):
+    monkeypatch.setattr(llm, "base_url", lambda: "http://local.test")
+    got = []
+    llm.TRUNCATION_NOTICE.set(lambda phase, chars: got.append((phase, chars)))
+
+    def fake(payload, model, max_tokens, timeout_s, progress=None, **kw):
+        return {"choices": [{"message": {"content": "完結した本文"}}],
+                "_stream": {"finish_reason": "stop"}}
+
+    monkeypatch.setattr(llm, "_chat_streaming", fake)
+    assert llm.chat("m", "s", "u", body=True) == "完結した本文"
+    assert got == []
