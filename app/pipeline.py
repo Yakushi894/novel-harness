@@ -2479,23 +2479,58 @@ def do_revise_outline(job, work):
            "章ページで確認し、よければ本文を再生成してください。")
 
 
-def _make_rev_outline(work, ch, base_outline, notes, phase):
+def _rebuild_start_state(work, ch, prev_state, base_outline):
+    """軽量モード用：前章終了時の状態と土台の概要から、この章の開始状態を作り直す。
+
+    結果は修正概要づくりの材料に使うだけで、展開計画や状態チェーンへは保存しない。
+    生成結果が空なら前章終了時の状態をそのまま使う。
+    """
+    try:
+        text = llm.chat(
+            "auto", prompts.REV_START_STATE_SYSTEM,
+            prompts.REV_START_STATE_USER.format(
+                prev_state=prev_state or "（なし）",
+                number=ch["number"], title=ch["title"], outline=base_outline),
+            max_tokens=max_tokens("max_tokens_summary", "MAX_TOKENS_SUMMARY", 4096),
+            temperature=temperature(), phase=f"第{ch['number']}章 開始状態を作り直し中")
+    except llm.LoopDetectedError as e:
+        save_loop_log(work, ch, "開始状態の作り直し", e)
+        raise
+    return text.strip() or prev_state
+
+
+def _rev_outline_user_slim(work, ch, base_outline, notes):
+    """軽量モードのユーザープロンプト：全章概要と展開計画の全文を使わず、
+    前章終了時の状態と章開始時の状態（作り直し）で前後のつながりを担保する。
+
+    第1章（前章がない）では作り直しをせず、初期状態／current_state の結果を
+    そのまま開始状態として使う。
+    """
+    prev_state = current_state(work, ch["number"])
+    if ch["number"] > 1:
+        start_state = _rebuild_start_state(work, ch, prev_state, base_outline)
+    else:
+        start_state = prev_state
+    return prompts.REV_OUTLINE_USER_SLIM.format(
+        request=work["request"], settings=settings_text(work),
+        prev_state=prev_state or "（なし）", start_state=start_state or "（なし）",
+        number=ch["number"], title=ch["title"], outline=base_outline, notes=notes)
+
+
+def _make_rev_outline(work, ch, base_outline, notes, phase, slim=False):
     """修正概要の本文を生成して返す（保存は呼び出し側）。
 
     base_outline は作り直しの土台：通常は正規の章概要、追記ラウンドでは
-    前回の修正概要を渡す。
+    前回の修正概要を渡す。slim=True（追記のみの軽量モード）では全章概要と
+    展開計画の全文を入れず、前後の状態だけで作る（_rev_outline_user_slim）。
     """
-    plan_secs = get_plan(work, ch)
-    plan_text = plan_to_text(plan_secs) if plan_secs else "（なし）"
+    if slim:
+        user = _rev_outline_user_slim(work, ch, base_outline, notes)
+    else:
+        user = _rev_outline_user(work, ch, base_outline, notes)
     try:
         text = llm.chat(
-            "auto", prompts.REV_OUTLINE_SYSTEM + sys_note(work, ch),
-            prompts.REV_OUTLINE_USER.format(
-                request=work["request"], settings=settings_text(work),
-                outlines=outlines_text(work),
-                state=current_state(work, ch["number"]),
-                number=ch["number"], title=ch["title"], outline=base_outline,
-                plan=plan_text, notes=notes),
+            "auto", prompts.REV_OUTLINE_SYSTEM + sys_note(work, ch), user,
             max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
             temperature=temperature(), phase=phase)
     except llm.LoopDetectedError as e:
@@ -2504,6 +2539,18 @@ def _make_rev_outline(work, ch, base_outline, notes, phase):
     if not text.strip():
         raise RuntimeError("修正概要の生成結果が空でした。もう一度お試しください。")
     return text
+
+
+def _rev_outline_user(work, ch, base_outline, notes):
+    """従来のユーザープロンプト：全章概要と展開計画の全文を材料に入れる。"""
+    plan_secs = get_plan(work, ch)
+    plan_text = plan_to_text(plan_secs) if plan_secs else "（なし）"
+    return prompts.REV_OUTLINE_USER.format(
+        request=work["request"], settings=settings_text(work),
+        outlines=outlines_text(work),
+        state=current_state(work, ch["number"]),
+        number=ch["number"], title=ch["title"], outline=base_outline,
+        plan=plan_text, notes=notes)
 
 
 def _revise_target(job, work):
@@ -2522,7 +2569,7 @@ def _revise_target(job, work):
     return ch, notes
 
 
-def _append_rev_outline(work, ch, notes):
+def _append_rev_outline(work, ch, notes, slim=False):
     """今の修正概要へ追記を反映した新しい修正概要を保存し、累積要綱を返す。
 
     追記は単発で渡さず、前回までの修正指示へ「【1回目】【2回目】…」と
@@ -2543,7 +2590,7 @@ def _append_rev_outline(work, ch, notes):
     else:
         cumulative = f"【{n}回目】\n{notes}"
     text = _make_rev_outline(work, ch, prev_text, cumulative,
-                             f"第{ch['number']}章 修正概要へ追記中")
+                             f"第{ch['number']}章 修正概要へ追記中", slim=slim)
     save_artifact(work, ch, "rev_outline", f"ch{ch['number']:03d}_rev_outline.txt", text)
     db.set_setting(f"rev_outline_notes:{ch['id']}", cumulative)
     return cumulative
@@ -2553,9 +2600,15 @@ def do_revise_append(job, work):
     """修正概要への追記のみ（本文は再生成しない）。
 
     新しい修正概要を確認してから、ステップ2で本文を再生成する使い方。
+    payload の slim が真なら軽量モード（全章概要・展開計画の全文を使わず、
+    前後の状態だけで作り直す）。
     """
     ch, notes = _revise_target(job, work)
-    _append_rev_outline(work, ch, notes)
+    try:
+        payload = json.loads(job.get("payload") or "{}")
+    except ValueError:
+        payload = {}
+    _append_rev_outline(work, ch, notes, slim=bool(payload.get("slim")))
     notify(f"【小説ハーネス】「{work['title']}」第{ch['number']}章の修正概要へ追記しました。"
            "章ページで確認し、よければ本文を再生成してください。")
 

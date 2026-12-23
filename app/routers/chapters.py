@@ -174,6 +174,7 @@ def chapter_page(chapter_id: int):
     <button>章概要（1回目）で本文を再生成</button></form>
     <form method='post' action='/chapters/{ch['id']}/revise_more'>
     <div class='row'>追加の修正指示（追記）<textarea name='notes' rows='3' placeholder='例：やっぱり手紙の伏線は削る。冒頭の天気描写をもう少し長く。'></textarea></div>
+    <div class='row'><label><input type='checkbox' name='slim' value='1'> 軽量モード（全章概要を使わず、前後の状態だけで作る）</label>（「…概要のみ作り直す」のときだけ有効）</div>
     <button>追記して修正概要を作り直し、本文を再生成</button>
     <button formaction='/chapters/{ch['id']}/revise_append'>追記して修正概要のみ作り直す（本文はまだ）</button></form>
     <p>「ステップ2」は修正概要のまま本文を再生成します（生成指示書も作り直し、別スレッド実行・Context Window の80%まで使用。正規の章概要は変わりません）。<br>
@@ -316,12 +317,19 @@ def chapter_revise_more(chapter_id: int, notes: str = Form("")):
 
 
 @router.post("/chapters/{chapter_id}/revise_append")
-def chapter_revise_append(chapter_id: int, notes: str = Form("")):
-    """修正概要への追記のみ（本文は再生成しない）ジョブを積む。"""
+def chapter_revise_append(chapter_id: int, notes: str = Form(""), slim: str = Form("")):
+    """修正概要への追記のみ（本文は再生成しない）ジョブを積む。
+
+    slim がチェックされていれば軽量モード（全章概要を使わず、前後の状態だけで作る）。
+    未チェックのときの payload は従来と同じ形のまま。
+    """
     ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
     if not ch:
         return RedirectResponse("/", status_code=303)
-    enqueue(ch["work_id"], "revise_append", {"chapter_id": chapter_id, "notes": notes})
+    payload = {"chapter_id": chapter_id, "notes": notes}
+    if slim:
+        payload["slim"] = True
+    enqueue(ch["work_id"], "revise_append", payload)
     return RedirectResponse(f"/chapters/{chapter_id}", status_code=303)
 
 
