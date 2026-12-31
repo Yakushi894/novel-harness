@@ -251,7 +251,12 @@ DROP_SCRIPT_WORK = (
     var fd = new FormData();
     fd.append('file', f);
     fetch('/works/__WID__/upload', { method: 'POST', body: fd })
-      .then(function () { location.reload(); });
+      .then(function (r) {
+        // 失敗（空ファイル・不正な名前・サイズ超過など）を黙って再読み込みで消さない
+        if (!r.ok) { return r.text().then(function (t) { alert(t || ('アップロードに失敗しました（HTTP ' + r.status + '）')); }); }
+        location.reload();
+      })
+      .catch(function () { alert('アップロードに失敗しました（通信エラー）'); });
   });
 })();</script>""")
 
@@ -293,7 +298,11 @@ DROP_SCRIPT_INDEX = (
       var fd = new FormData(form);
       fd.set('source_file', dropped);
       fetch('/works', { method: 'POST', body: fd })
-        .then(function (r) { location.href = r.url; });
+        .then(function (r) {
+          if (!r.ok) { return r.text().then(function (t) { alert(t || ('作成に失敗しました（HTTP ' + r.status + '）')); }); }
+          location.href = r.url;
+        })
+        .catch(function () { alert('作成に失敗しました（通信エラー）'); });
     }
   });
 })();</script>""")
