@@ -11,6 +11,9 @@ import os
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse
 
 import db
 from urllib.parse import unquote, urlsplit
@@ -30,6 +33,28 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="novel-harness", lifespan=_lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    """フォームの入力が不正なとき、英語の JSON ではなく日本語の案内を出す（#116）。
+
+    JSON を期待する要求（Accept に text/html が無い）は従来どおり JSON を返す。
+    """
+    if "text/html" not in request.headers.get("accept", ""):
+        return await request_validation_exception_handler(request, exc)
+    fields = "、".join(dict.fromkeys(
+        str(e["loc"][-1]) for e in exc.errors() if e.get("loc")))
+    from html import escape
+    detail = f"<p>対象の項目：{escape(fields)}</p>" if fields else ""
+    body = ("<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>入力が正しくありません</title></head>"
+            "<body style='font-family:sans-serif;padding:1.5em'>"
+            "<h1>入力が正しくありません</h1>"
+            "<p>送られた内容に、形式が正しくない項目があります。数値の欄には数字を入れてください。</p>"
+            + detail +
+            "<p><a href='javascript:history.back()'>前の画面に戻る</a> ／ <a href='/'>作品一覧へ</a></p>"
+            "</body></html>")
+    return HTMLResponse(body, status_code=422)
 
 
 from ui.helpers import (FLOW_STEPS, JOB_STATUS_STYLE, MIN_CHARS_CHOICES,
