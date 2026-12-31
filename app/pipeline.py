@@ -1412,9 +1412,26 @@ def _save_plan(work, ch, sections):
                       sections["章終了時の状態"])
 
 
+def _last_chapter_number(work, chapters):
+    """最終章とみなす章番号。
+
+    範囲生成では範囲より後の章がまだ無いので、今ある章の最大番号だけだと
+    範囲の最後が最終章になる。予定章数（works.num_chapters）と今ある章の
+    最大番号の大きい方を使う。単章モードは1章完結なので、今ある章の最大番号。
+    一括概要で予定章が欠けた場合も、予定の最終章が無い限りどの章も最終章に
+    しない（作品はまだ完結していない）。予定を超える章がある場合は、今ある
+    章の最大番号を最終章とする。
+    """
+    existing = max(c["number"] for c in chapters)
+    if (work.get("mode") or "switch") == "single":
+        return existing
+    planned = int(work.get("num_chapters") or 0)
+    return max(planned, existing)
+
+
 def _final_note(work, ch, chapters):
     return ("この章は物語の最終章です。「終了状態」の見出しも付けてください。"
-            if ch["number"] == max(c["number"] for c in chapters) else
+            if ch["number"] == _last_chapter_number(work, chapters) else
             "この章は最終章ではありません。「終了状態」の見出しは付けないでください。")
 
 
@@ -1427,7 +1444,7 @@ def _ensure_final_state(work, ch, chapters, sections):
     欠けていたら終了状態だけを専用に生成し直し、それでも得られなければ
     章終了時の状態で代用して、未生成のまま残さない。
     """
-    if ch["number"] != max(c["number"] for c in chapters):
+    if ch["number"] != _last_chapter_number(work, chapters):
         return sections
     if (sections.get("終了状態") or "").strip():
         return sections
