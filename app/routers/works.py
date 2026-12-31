@@ -122,6 +122,10 @@ def work_detail(work_id: int):
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,))
     jobs = db.q("SELECT * FROM jobs WHERE work_id=? ORDER BY id DESC LIMIT 10", (work_id,))
     arts = db.q("SELECT * FROM artifacts WHERE work_id=? ORDER BY id DESC LIMIT 50", (work_id,))
+    # 工程バッジの判定は、表示用に直近50件へ絞った arts ではなく全件で行う
+    # （異常終了ログ等が増えると、古い plan/draft/final が 50 件の外に出てしまう）
+    art_kinds = db.q("SELECT DISTINCT chapter_id, kind FROM artifacts WHERE work_id=? "
+                     "AND kind IN ('plan','draft','final','check')", (work_id,))
     # 素材は成果物一覧（最新50件）とは別に全件読む。成果物が増えると
     # アップロード済みファイルが一覧から消えていた（#83）
     sources = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id",
@@ -277,9 +281,9 @@ def work_detail(work_id: int):
     # （1回のエラーで工程がエラーのままに見える、というユーザー指摘への対応）。
     _job_failed = {k for k, fid in _failed_ids.items() if fid > _latest_done_id}
     _all_ch = {c["id"] for c in chapters}
-    _plan_ch = {a["chapter_id"] for a in arts if a["kind"] == "plan"}
-    _body_ch = {a["chapter_id"] for a in arts if a["kind"] in ("draft", "final")}
-    _final_ch = {a["chapter_id"] for a in arts if a["kind"] == "final"}
+    _plan_ch = {a["chapter_id"] for a in art_kinds if a["kind"] == "plan"}
+    _body_ch = {a["chapter_id"] for a in art_kinds if a["kind"] in ("draft", "final")}
+    _final_ch = {a["chapter_id"] for a in art_kinds if a["kind"] == "final"}
 
     def _badge(done):
         return " <span style='color:#1a7f37;font-weight:700'>✔ 終了済み</span>" if done else ""
@@ -307,7 +311,7 @@ def work_detail(work_id: int):
     badge_rev = _badge_f((bool(_all_ch) and _all_ch <= _final_ch) or "revise_all" in _job_done, "revise_all")
     badge_thread = _badge_f((bool(_all_ch) and _all_ch <= _final_ch) or "generate_thread" in _job_done, "generate_thread")
     badge_rev_thread = _badge_f("revise_all" in _job_done, "revise_all")
-    badge_check = _badge_f("final_check" in _job_done or any(a["kind"] == "check" for a in arts), "final_check")
+    badge_check = _badge_f("final_check" in _job_done or any(a["kind"] == "check" for a in art_kinds), "final_check")
 
     switch_buttons = (
         f"<form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='generate_chapters'><button>3. 1次出力（本文生成・現在ロード中のモデル）</button>{badge_gen}</form>"
