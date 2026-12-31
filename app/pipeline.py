@@ -1331,8 +1331,10 @@ def do_outline(job, work):
 PLAN_SECTIONS = ["詳細概要", "章開始時の状態", "章終了時の目標状態", "章内容詳細", "章終了時の状態", "次章開始状態", "終了状態"]
 # 追加指定つき再生成（do_regen_plan）が作り直す節（他は既存を保持する）
 PLAN_REGEN_SECTIONS = ("章内容詳細", "章終了時の状態", "次章開始状態", "終了状態")
-# 展開計画のプロンプトが要求する節（「終了状態」は旧形式の互換用で要求しない）
-PLAN_PROMPT_SECTIONS = ["詳細概要", "章開始時の状態", "章終了時の目標状態", "章内容詳細", "章終了時の状態", "次章開始状態"]
+# 展開計画のプロンプトが要求する節（「終了状態」は旧形式の互換用で要求しない）。
+# 「章開始時の状態」「次章開始状態」はモデルに書き写させず、コードで埋める（#97 B）。
+# 欠落の通知と再試行時の見出し一覧に使うので、要求しない節はここに入れない。
+PLAN_PROMPT_SECTIONS = ["詳細概要", "章終了時の目標状態", "章内容詳細", "章終了時の状態"]
 
 
 def _plan_section_name(head):
@@ -1493,6 +1495,23 @@ def plan_start_state(work, ch, chapters):
     return current_state(work, ch["number"]) or "物語の開始時点。キャラクタは初期状態にある。"
 
 
+def _fill_plan_states(sections, start_state):
+    """展開計画の「章開始時の状態」「次章開始状態」をコードで埋める（#97 B）。
+
+    どちらもモデルに書き写させていた節で、「章開始時の状態」は入力した開始状態、
+    「次章開始状態」は「章終了時の状態」と同じ内容と決めている。モデルが旧来の
+    見出しで出力した場合も、ここで決めた内容に置き換える。
+    start_state が None なら「章開始時の状態」は変えない（追加指定つき再生成で
+    既存の開始状態を固定するため）。
+    """
+    if start_state is not None:
+        sections["章開始時の状態"] = start_state
+    end = (sections.get("章終了時の状態") or "").strip()
+    if end:
+        sections["次章開始状態"] = sections["章終了時の状態"]
+    return sections
+
+
 def _save_plan(work, ch, sections):
     _record_plan_sections(work, ch, get_plan(work, ch), sections)
     save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
@@ -1602,10 +1621,11 @@ def _expand_one_plan(work, ch, chapters):
     開始状態は plan_start_state（前章の計画の終了状態→状態チェーン→初期状態の
     順で引く）を使うため、全章連鎖生成と単独生成で同じ結果になる。
     """
+    start_state = plan_start_state(work, ch, chapters)
     user = prompts.PLAN_EXPAND_USER.format(
         settings=settings_text(work, ch=ch), outlines=outlines_text(work),
         number=ch["number"], title=ch["title"], outline=ch["outline"],
-        start_state=plan_start_state(work, ch, chapters),
+        start_state=start_state,
         final_note=_final_note(work, ch, chapters), notes_block="")
     text = llm.chat(
         "auto", prompts.PLAN_EXPAND_SYSTEM + sys_note(work, ch), user,
@@ -1637,6 +1657,7 @@ def _expand_one_plan(work, ch, chapters):
     if missing:
         add_notice(work, f"第{ch['number']}章の展開計画で次の節が生成できませんでした："
                          f"{'・'.join(missing)}（生成できた節で続行します）")
+    _fill_plan_states(sections, start_state)
     sections = _ensure_final_state(work, ch, chapters, sections)
     _save_plan(work, ch, sections)
 
@@ -1821,6 +1842,8 @@ def do_regen_plan(job, work):
     for k in PLAN_REGEN_SECTIONS:
         if new.get(k):
             sections[k] = new[k]
+    # 開始状態は固定のまま、「次章開始状態」を新しい「章終了時の状態」にそろえる（#97 B）
+    _fill_plan_states(sections, None)
     sections = _ensure_final_state(work, ch, chapters, sections)
     _save_plan(work, ch, sections)
     db.set_setting(f"plan_pending:{work['id']}", str(ch["number"]))
