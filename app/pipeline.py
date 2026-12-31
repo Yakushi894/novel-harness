@@ -437,13 +437,38 @@ MAX_CHAPTERS = int(os.environ.get("MAX_CHAPTERS", "300"))
 SOURCE_NAME_MAX_BYTES = 180
 
 
+def _reserved_source_name(name) -> bool:
+    """素材と同じ source/ にアプリ自身が書き込むファイル名か（#78）。"""
+    n = name.lower()
+    return n == "analysis.txt" or n.startswith(("glossary_", "character_"))
+
+
+def _move_reserved_sources(work):
+    """予約名のまま登録済みの素材を改名し、解析結果などに上書きされないようにする（#78）。
+
+    並び順（行の ID）は本文の連結順なので変えず、ファイル名とパスだけを変える。
+    """
+    for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source'", (work["id"],)):
+        folder, name = os.path.split(a["path"])
+        if not (_reserved_source_name(name) and within_works(a["path"]) and os.path.isfile(a["path"])):
+            continue
+        new = os.path.join(folder, safe_source_name(name))
+        n = 2
+        while os.path.exists(new):
+            new = os.path.join(folder, safe_source_name(f"source{n}_{name}"))
+            n += 1
+        os.rename(a["path"], new)
+        db.run("UPDATE artifacts SET path=? WHERE id=?", (new, a["id"]))
+
+
 def safe_source_name(filename) -> str:
     """アップロードされた素材のファイル名を、保存に使える安全な名前にする（#25）。
 
     従来の文字種の置換（英数字・日本語・`.`・`-` 以外は `_`）は維持し、
     さらに「`.` だけ」の名前（`..` など）は ValueError、先頭の `.`
     は `_` に替え（隠しファイルにしない）、長すぎる名前は拡張子を残して
-    バイト数で切り詰める。
+    バイト数で切り詰める。アプリ自身が使う名前（analysis.txt など）は、解析結果や
+    用語メモに上書きされて素材が消えるため、先頭に `source_` を付ける（#78）。
     """
     name = re.sub(r"[^\w.\-]+", "_", filename or "source.txt")
     # 拒否するのは「ドットだけ」（`.`・`..` など）に限る。記号だけの名前（★★ → `_`）は
@@ -452,6 +477,8 @@ def safe_source_name(filename) -> str:
         raise ValueError("素材ファイルの名前が不正です（ファイル名を付け直してください）")
     if name.startswith("."):
         name = "_" + name[1:]
+    if _reserved_source_name(name):
+        name = "source_" + name
     if len(name.encode("utf-8")) > SOURCE_NAME_MAX_BYTES:
         stem, ext = os.path.splitext(name)
         if len(ext.encode("utf-8")) > 16:
@@ -862,6 +889,7 @@ def ensure_min_chars(job, work, ch, body, progress=None):
 
 def do_analyze(job, work):
     """初期文書解析：アップロード済み文書を読み、続き生成の基礎資料を作る。"""
+    _move_reserved_sources(work)
     srcs = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id", (work["id"],))
     if not srcs:
         raise RuntimeError("解析する文書がありません。先に Txt 等のファイルをアップロードしてください。")
