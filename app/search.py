@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import httpx
 
 MOCK = os.environ.get("MOCK_LLM", "0") == "1"
-UA = {"User-Agent": "novel-harness/0.4 (personal local research tool)"}
+UA = {"User-Agent": "novel-harness/4 (personal local research tool)"}
 TIMEOUT = 20
 
 # 調べる辞典（#51）：(ID, 設定画面の表示名)。設定 search_sources にカンマ区切りで保存し、
