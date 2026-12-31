@@ -220,6 +220,18 @@ def run_count(sql: str, args=()) -> int:
         return cur.rowcount
 
 
+@contextlib.contextmanager
+def transaction():
+    """複数の SQL を1接続・1トランザクションで実行する。失敗時は巻き戻す。"""
+    with _lock, contextlib.closing(connect()) as c:
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+
+
 def now() -> float:
     return time.time()
 

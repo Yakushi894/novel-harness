@@ -286,6 +286,18 @@ def work_detail(work_id: int):
         return _badge(done)
 
     badge_outline = _badge_f(bool(chapters) or "outline" in _job_done, "outline")
+    outline_has_body = pipeline.work_has_chapter_body(work_id)
+    outline_confirm = ""
+    outline_hidden = ""
+    if outline_has_body:
+        # JS の confirm で止める。hidden の confirm_outline=1 は、古い画面からの
+        # 送信や JS 無効時にサーバ側で弾く／通すための印。JS 無効ではダイアログは出ない。
+        outline_confirm = (
+            " onsubmit=\"return confirm('本文のある章があります。"
+            "各章概要を再生成すると題名と概要が更新されます。"
+            "同じ番号の章の本文と展開計画は、旧概要のまま残ります。"
+            "新しい概要に無い章は本文ごと作品から外れます。実行しますか？')\"")
+        outline_hidden = "<input type='hidden' name='confirm_outline' value='1'>"
     badge_expand = _badge_f((bool(_all_ch) and _all_ch <= _plan_ch) or "expand_plans" in _job_done, "expand_plans")
     badge_gen = _badge_f((bool(_all_ch) and _all_ch <= _body_ch) or "generate_chapters" in _job_done, "generate_chapters")
     badge_rev = _badge_f((bool(_all_ch) and _all_ch <= _final_ch) or "revise_all" in _job_done, "revise_all")
@@ -395,7 +407,7 @@ def work_detail(work_id: int):
     <div class='card'><h2>工程の実行</h2>
     <p>モード：<b>{'単章モード（1章完結・対話的に詰める）' if (w.get('mode') or 'switch') == 'single' else ('スレッドモード（モデル切替なし・章ごとスレッド）' if (w.get('mode') or 'switch') == 'thread' else '切替モード（1次出力→モデル切替→2次修正）')}</b>（作品情報で変更できます）</p>
     {ws_html}
-    <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='outline'><button>2. 次章の内容①：各章概要を生成</button>{badge_outline}</form>
+    <form method='post' action='/works/{w['id']}/jobs'{outline_confirm}><input type='hidden' name='kind' value='outline'>{outline_hidden}<button>2. 次章の内容①：各章概要を生成</button>{badge_outline}</form>
     <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='expand_plans'><button>2. 次章の内容②：各章を展開（展開計画：詳細概要・開始/終了状態・内容詳細を章ごとに連鎖生成）</button>{badge_expand}</form>
     {thread_buttons if (w.get('mode') or 'switch') in ('thread', 'single') else switch_buttons}
     {single_html}
@@ -530,9 +542,17 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
 
 
 @router.post("/works/{work_id}/jobs")
-def work_job(work_id: int, kind: str = Form(...)):
+def work_job(work_id: int, kind: str = Form(...), confirm_outline: str = Form("")):
     if kind not in pipeline.HANDLERS:
         return PlainTextResponse("bad kind", status_code=400)
+    # 本文がある作品では、確認済みの印が無い送信ではジョブを登録しない。
+    # 画面は confirm 後に confirm_outline=1 を送る。古いページからの送信対策でもある。
+    if kind == "outline" and pipeline.work_has_chapter_body(work_id) and confirm_outline != "1":
+        w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
+        if w:
+            pipeline.add_notice(
+                w, "本文のある章があるため、各章概要の再生成は確認してから実行してください。")
+        return RedirectResponse(f"/works/{work_id}", status_code=303)
     stage = {"analyze": "analyzing", "outline": "outlining",
              "generate_chapters": "generating", "generate_thread": "generating",
              "revise_all": "wait_model"}.get(kind)
