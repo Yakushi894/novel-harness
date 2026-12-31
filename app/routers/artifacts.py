@@ -58,7 +58,7 @@ def artifact_view(artifact_id: int):
         return PlainTextResponse("not found（作品フォルダ外のパスです）", status_code=404)
     # 削除は2段構え：一覧には削除ボタンを置かず、この表示ページでのみ削除できる
     restore_btn = ""
-    if a["kind"] == "backup" and re.match(r"ch\d+_(draft|final)_", os.path.basename(a["path"])):
+    if a["kind"] == "backup" and a["chapter_id"] and re.match(r"ch\d+_(draft|final)_", os.path.basename(a["path"])):
         target = "2次修正（final）" if "_final_" in os.path.basename(a["path"]) else "1次出力（draft）"
         restore_btn = (
             f"<form method='post' action='/artifacts/{a['id']}/restore' style='display:inline' "

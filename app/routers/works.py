@@ -293,6 +293,13 @@ def work_detail(work_id: int):
     badge_rev_thread = _badge_f("revise_all" in _job_done, "revise_all")
     badge_check = _badge_f("final_check" in _job_done or any(a["kind"] == "check" for a in arts), "final_check")
 
+    # 本文のある作品で概要を作り直すと本文が前版へ移るため、先に確認する（#80）
+    outline_confirm = ""
+    if db.one("SELECT a.id FROM artifacts a JOIN chapters c ON c.id=a.chapter_id "
+              "WHERE a.work_id=? AND c.number>=1 AND a.kind IN ('draft','final') LIMIT 1", (work_id,)):
+        outline_confirm = (" onsubmit=\"return confirm('既に本文があります。各章概要を作り直すと、第1章以降の本文は"
+                           "前版へ移り、展開計画・終了状態・要約は消えます。続けますか？')\"")
+
     switch_buttons = (
         f"<form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='generate_chapters'><button>3. 1次出力（本文生成・現在ロード中のモデル）</button>{badge_gen}</form>"
         f"<form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='revise_all'><button>4. 2次修正（モデル切替を検知して自動実行）</button>{badge_rev}</form>")
@@ -395,7 +402,7 @@ def work_detail(work_id: int):
     <div class='card'><h2>工程の実行</h2>
     <p>モード：<b>{'単章モード（1章完結・対話的に詰める）' if (w.get('mode') or 'switch') == 'single' else ('スレッドモード（モデル切替なし・章ごとスレッド）' if (w.get('mode') or 'switch') == 'thread' else '切替モード（1次出力→モデル切替→2次修正）')}</b>（作品情報で変更できます）</p>
     {ws_html}
-    <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='outline'><button>2. 次章の内容①：各章概要を生成</button>{badge_outline}</form>
+    <form method='post' action='/works/{w['id']}/jobs'{outline_confirm}><input type='hidden' name='kind' value='outline'><button>2. 次章の内容①：各章概要を生成</button>{badge_outline}</form>
     <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='expand_plans'><button>2. 次章の内容②：各章を展開（展開計画：詳細概要・開始/終了状態・内容詳細を章ごとに連鎖生成）</button>{badge_expand}</form>
     {thread_buttons if (w.get('mode') or 'switch') in ('thread', 'single') else switch_buttons}
     {single_html}

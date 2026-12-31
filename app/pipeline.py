@@ -1010,6 +1010,54 @@ def parse_outline_text(text, expected=None):
     return out
 
 
+def _retire_chapter_outputs(work, ch):
+    """概要を作り直す章の成果物を片付ける（#80）。本文を前版へ移したら True を返す。
+
+    本文（draft／final）は前版（backup）として残す。古い概要から作った展開計画・状態・
+    要約などは、残すと新しい概要の生成に混ざるため消す。
+    """
+    moved = False
+    for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND chapter_id=? AND kind<>'backup' ORDER BY id",
+                  (work["id"], ch["id"])):
+        if a["kind"] in ("draft", "final") and os.path.isfile(a["path"]):
+            text = read_text(a["path"])  # 読めなければ例外で止め、消さない
+            if text.strip():
+                _save_backup(work, ch, a["kind"], text)
+                moved = True
+        remove_work_file(a["path"])
+        db.run("DELETE FROM artifacts WHERE id=?", (a["id"],))
+    db.run("DELETE FROM reviews WHERE chapter_id=?", (ch["id"],))
+    for key in ("body_ver", "plan_sec_ver", "rev_outline_notes"):
+        db.run("DELETE FROM settings WHERE key=?", (f"{key}:{ch['id']}",))
+    return moved
+
+
+def _save_outlines(work, by_num):
+    """一括生成した概要で第1章以降を入れ替える（#80）。by_num は {章番号: (題名, 概要)}。
+
+    同じ番号の章は行（ID）を残して更新し、前版から本文を戻せるようにする。
+    新しい概要に無い章は消し、前版は作品の成果物一覧から見られるように残す。
+    """
+    old = {c["number"]: c for c in db.q(
+        "SELECT * FROM chapters WHERE work_id=? AND number>=1 ORDER BY number", (work["id"],))}
+    moved = [n for n, ch in old.items() if _retire_chapter_outputs(work, ch)]
+    for n, ch in old.items():
+        if n not in by_num:
+            db.run("UPDATE artifacts SET chapter_id=NULL WHERE chapter_id=? AND kind='backup'", (ch["id"],))
+            db.run("DELETE FROM chapters WHERE id=?", (ch["id"],))
+    for n in sorted(by_num):
+        title, body = by_num[n]
+        if n in old:
+            db.run("UPDATE chapters SET title=?, outline=?, status='outlined', erotic_level=NULL WHERE id=?",
+                   (title.strip(), body.strip(), old[n]["id"]))
+        else:
+            db.run("INSERT INTO chapters(work_id, number, title, outline, status) VALUES(?,?,?,?,'outlined')",
+                   (work["id"], n, title.strip(), body.strip()))
+    if moved:
+        add_notice(work, f"各章概要を作り直したため、第{'・'.join(str(n) for n in moved)}章の本文を前版（backup）へ"
+                         "移しました。成果物の一覧から開けます。")
+
+
 def do_outline(job, work):
     """次章の内容：各章概要を一括生成する。"""
     try:
@@ -1097,11 +1145,7 @@ def do_outline(job, work):
                              "お手数ですが「次章の内容」を再実行してください。")
     _write_phase(work["id"], "章概要を保存中", "")
     try:
-        db.run("DELETE FROM chapters WHERE work_id=? AND number>=1", (work["id"],))
-        for n in sorted(by_num):
-            title, body = by_num[n]
-            db.run("INSERT INTO chapters(work_id, number, title, outline, status) VALUES(?,?,?,?,'outlined')",
-                   (work["id"], n, title.strip(), body.strip()))
+        _save_outlines(work, by_num)
     except Exception:
         # 保存に失敗しても生成結果はログに残す（再実行の参考・救済用）
         save_artifact(work, None, "log", "outline_failed.txt", text)
