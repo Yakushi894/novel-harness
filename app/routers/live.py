@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 import db
 from ui.helpers import (_chapter_jobs_html, _chapter_live_html, _current_work_html, _jobs_html, _single_gen_html, _work_head_html)
-from ui.layout import (_ch_status_label, _ch_status_style, _sidebar_status, sidebar)
+from ui.layout import (_ch_status_label, _ch_status_style, _sidebar_status)
 from jobs_meta import (CHAPTER_JOB_KINDS)
 
 router = APIRouter()

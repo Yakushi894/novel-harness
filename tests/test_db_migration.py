@@ -1,5 +1,4 @@
 """db.init_db の移行テスト：旧スキーマDBに列が足され、既存データが壊れない。"""
-import os
 import sqlite3
 
 import db

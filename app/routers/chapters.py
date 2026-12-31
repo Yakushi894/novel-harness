@@ -1,5 +1,4 @@
 """章まわりのルータ（#16 段階5で main.py から分離）。"""
-import os
 from fastapi import APIRouter, Form
 from fastapi.responses import RedirectResponse, PlainTextResponse
 import db
