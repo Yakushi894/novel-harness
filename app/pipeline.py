@@ -1734,14 +1734,17 @@ def plan_instruction(work, ch):
 def forbidden_scope_text(work, chapter):
     """「書いてはいけない範囲（次章の内容）」のテキストを組み立てる。
 
-    本文が次章の内容へ踏み込むのを防ぐため、次章の開始状態（この章の
-    展開計画の「次章開始状態」）と次章の概要を、禁止範囲として明示する。
+    本文が次章の内容へ踏み込むのを防ぐため、次章の概要を禁止範囲として明示する。
+    次章の開始状態（この章の展開計画の「次章開始状態」）は「章終了時の状態」と
+    同じ内容で、この章の到達点にあたる。そこへ至る出来事はこの章の担当なので
+    禁止せず、「ここまで書いて、その先は書かない」境目として示す（#97）。
     """
     parts = []
     plan = get_plan(work, chapter)
     if plan and (plan.get("次章開始状態") or "").strip():
-        parts.append("・次章は次の状態から始まります（この状態を作る出来事は次章の担当です。"
-                     "この章では、その出来事そのものを書かないでください）：\n" + plan["次章開始状態"])
+        parts.append("・次章は次の状態から始まります（この状態がこの章の到達点です。"
+                     "ここへ至る出来事はこの章で書き、この状態より先の出来事は書かないでください）：\n"
+                     + plan["次章開始状態"])
     nxt = db.one("SELECT * FROM chapters WHERE work_id=? AND number=?",
                  (work["id"], chapter["number"] + 1))
     if nxt and (nxt["outline"] or "").strip():
