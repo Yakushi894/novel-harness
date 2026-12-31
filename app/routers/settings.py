@@ -52,6 +52,7 @@ SETTINGS_ERRORS = {
     "keycleared_sakura": "さくらの AI Engine の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "keycleared_compat": "その他の OpenAI 互換 API の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "compat_incomplete": "その他の OpenAI 互換 API を使うには、接続先 URL とモデルが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
+    "number": "数値の設定に使えない値がありました。Context Window と Max Tokens は1以上の整数、Temperature は0以上、思考予算は0以上の整数で入れてください。その欄は変更していません（ほかの設定は保存しました）。",
     "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
 }
 
@@ -573,18 +574,30 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
         max_tokens_summary = str(alloc["max_tokens_summary"])
         # max_tokens_revise は2次用ウィンドウの80%が実行値で、表示も実行値から
         # 描画するため、通常ウィンドウの再配置では上書きしない。
-    for key, val in (("ctx_window", ctx_window), ("ctx_window_revise", ctx_window_revise),
-                     ("max_tokens_outline", max_tokens_outline),
-                     ("max_tokens_design", max_tokens_design), ("max_tokens_chapter", max_tokens_chapter),
-                     ("max_tokens_summary", max_tokens_summary), ("max_tokens_revise", max_tokens_revise),
-                     ("temperature", temperature), ("reasoning_budget_tokens", reasoning_budget_tokens)):
+    # 数値欄の範囲（#114）。Context Window と Max Tokens は 1 以上の整数、
+    # Temperature は 0 以上、思考予算は 0 以上の整数（0＝サーバー任せ）。
+    # 範囲外・数値でない値は保存せず、前の値のままにして画面で知らせる。
+    for key, val, kind in (("ctx_window", ctx_window, "int1"), ("ctx_window_revise", ctx_window_revise, "int1"),
+                           ("max_tokens_outline", max_tokens_outline, "int1"),
+                           ("max_tokens_design", max_tokens_design, "int1"), ("max_tokens_chapter", max_tokens_chapter, "int1"),
+                           ("max_tokens_summary", max_tokens_summary, "int1"), ("max_tokens_revise", max_tokens_revise, "int1"),
+                           ("temperature", temperature, "float0"), ("reasoning_budget_tokens", reasoning_budget_tokens, "int0")):
         val = val.strip()
-        if val:
-            try:
-                float(val)
-                db.set_setting(key, val)
-            except ValueError:
-                pass
+        if not val:
+            continue
+        try:
+            if kind == "float0":
+                f = float(val)
+                ok = f >= 0 and f != float("inf")
+            else:
+                n = int(val)
+                ok = n >= (1 if kind == "int1" else 0)
+        except (ValueError, OverflowError):
+            ok = False
+        if ok:
+            db.set_setting(key, val)
+        else:
+            errs.append("number")
     err = ",".join(dict.fromkeys(errs))
     return RedirectResponse("/settings" + (f"?err={err}" if err else ""), status_code=303)
 
