@@ -518,6 +518,8 @@ def _call_log_finish(rec, model, ok, error=None):
             "cached_tokens": cached,
             "completion_tokens": completion,
             "reasoning_tokens": reasoning,
+            # 送った思考の強さ（#97 H）。指定なし・外部の接続先では null
+            "reasoning_effort": rec.get("effort"),
             "estimated": estimated,
             # トークン数と同じ試行について、その試行の開始から最初のトークンまでの秒数
             # （初回は chat の開始から）。total_s は再試行の待ちも含めた全体の秒数
@@ -969,11 +971,44 @@ def _chat_once(payload, timeout_s):
     return box["j"]
 
 
-def build_payload(model, system, user, max_tokens, temperature):
+# 思考の強さ（reasoning_effort）を変えられる工程（#97 H）：キー → 画面の表示名
+EFFORT_STEPS = {
+    "outline": "章概要・修正概要・展開計画",
+    "design": "生成指示書・文書解析・最終チェック",
+    "body": "本文生成・書き足し",
+    "state": "状態更新・要約",
+    "revise": "2次修正",
+    "term": "用語チェック",
+}
+EFFORT_VALUES = ("low", "medium", "high")
+# phase の表示用ラベル → 工程。上から順に見て、最初に含まれる語で決める
+# （初期状態の抽出は文書解析の一部なので、状態より先に見る）
+_EFFORT_WORDS = (("用語", "term"), ("2次修正", "revise"), ("初期状態", "design"),
+                 ("状態", "state"), ("要約", "state"), ("本文", "body"), ("指示書", "design"), ("解析", "design"),
+                 ("最終チェック", "design"), ("概要", "outline"), ("計画", "outline"))
+
+
+def effort_step(phase):
+    """phase のラベルから、思考の強さの設定をどの工程で引くかを返す。分からなければ None。"""
+    for word, step in _EFFORT_WORDS:
+        if word in (phase or ""):
+            return step
+    return None
+
+
+def reasoning_effort(phase):
+    """その工程に設定した思考の強さ。空文字ならサーバー任せ（何も送らない）。"""
+    step = effort_step(phase)
+    value = _setting(f"reasoning_effort_{step}") if step else ""
+    return value if value in EFFORT_VALUES else ""
+
+
+def build_payload(model, system, user, max_tokens, temperature, effort=""):
     """ローカル（XeStrata）へ送る chat/completions の本文を組み立てる（#41 PR ①）。
 
     reasoning_budget_tokens は llama.cpp 系の独自パラメータなので、ローカルにだけ
     付ける。外部の接続先は PR ② で別の組み立て（思考の切替など）を足す。
+    effort（思考の強さ、#97 H）も、指定があるときにローカルにだけ付ける。
     """
     payload = {
         "model": model,
@@ -987,6 +1022,8 @@ def build_payload(model, system, user, max_tokens, temperature):
     rb = reasoning_budget()
     if rb > 0:
         payload["reasoning_budget_tokens"] = rb
+    if effort:
+        payload["reasoning_effort"] = effort
     return payload
 
 
@@ -1570,7 +1607,11 @@ def _chat_impl(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=
                               progress=progress, phase=phase)
     if not base_url():
         raise RuntimeError("推論サーバーのURLが未設定です。Web UI の「設定」画面で接続先（XeStrata）を設定してください。")
-    payload = build_payload(model, system, user, max_tokens, temperature)
+    effort = reasoning_effort(phase)
+    rec = _CALL_REC.get()
+    if rec is not None:
+        rec["effort"] = effort or None
+    payload = build_payload(model, system, user, max_tokens, temperature, effort=effort)
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
     transport = _TRANSPORTS["local"]
