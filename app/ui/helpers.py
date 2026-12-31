@@ -252,7 +252,7 @@ def _jobs_html(w, jobs) -> str:
                 dur += " モデル切替待ちです：XeStrata 側でモデルを切り替えると自動で始まります（この間 running のままが正常です）"
         elif j["status"] == "queued":
             dur = "（待機中）"
-        elif j["status"] in ("done", "failed"):
+        elif j["status"] in ("done", "failed", "cancelled"):
             dur = f"（所要 {fmt_dur(j['updated_at'] - j['created_at'])}）"
         else:
             dur = ""
