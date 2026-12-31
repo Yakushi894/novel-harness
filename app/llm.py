@@ -322,6 +322,142 @@ def _wait_before_retry(wait_s):
         time.sleep(min(1.0, left))
 
 
+# --- 呼び出しごとの計測ログ（#73 段階1）-------------------------------------
+# llm.chat 1回ごとに、工程・モデル・入出力のトークン数・時間を1行の JSON として
+# 追記する。プロンプト・出力本文・API へ送る内容は変えない。記録の失敗で生成を
+# 止めないよう、書き込みの例外は握りつぶす。
+# 置き場所は環境変数 LLM_CALL_LOG。未設定なら DB と同じフォルダの llm_calls.jsonl。
+# LLM_CALL_LOG=0（off/false）で記録しない。
+_CALL_LOG_LOCK = threading.Lock()
+_CALL_REC = contextvars.ContextVar("nh_call_rec", default=None)
+
+
+def call_log_path():
+    v = os.environ.get("LLM_CALL_LOG", "").strip()
+    if v.lower() in ("0", "off", "false", "no"):
+        return ""
+    if v:
+        return v
+    try:
+        import db
+        return os.path.join(os.path.dirname(db.DB_PATH) or ".", "llm_calls.jsonl")
+    except Exception:
+        return ""
+
+
+def _call_log_start(phase, system, user):
+    if not call_log_path():
+        return None
+    rec = {"t0": time.monotonic(), "phase": phase,
+           "input_chars": len(system or "") + len(user or ""),
+           "first_token_at": None, "responses": []}
+    _CALL_REC.set(rec)
+    return rec
+
+
+def _call_log_first_token():
+    rec = _CALL_REC.get()
+    if rec is not None and rec["first_token_at"] is None:
+        rec["first_token_at"] = time.monotonic()
+
+
+def _call_log_response(j):
+    rec = _CALL_REC.get()
+    if rec is not None and isinstance(j, dict):
+        rec["responses"].append(j)
+
+
+def _int_or_none(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _call_log_finish(rec, model, ok, error=None):
+    """記録を1行書き出す。"""
+    _CALL_REC.set(None)
+    path = call_log_path()
+    if rec is None or not path:
+        return
+    try:
+        end = time.monotonic()
+        prompt = completion = reasoning = cached = None
+        estimated = False
+        finish = None
+        resp_model = None
+        # 通信断などで途中まで受信した試行も _report_usage に来る。最後の応答
+        # （成功した試行）だけを使い、再試行分を二重に数えない
+        for j in rec["responses"][-1:]:
+            u = j.get("usage") or {}
+            pt = _int_or_none(u.get("prompt_tokens"))
+            ct = _int_or_none(u.get("completion_tokens"))
+            details = u.get("completion_tokens_details") or {}
+            rt = _int_or_none(details.get("reasoning_tokens", u.get("reasoning_tokens")))
+            pdetails = u.get("prompt_tokens_details") or {}
+            ck = _int_or_none(pdetails.get("cached_tokens"))
+            if ck is None:
+                # llama.cpp 系の timings.cache_n（キャッシュから再利用した入力トークン）
+                ck = _int_or_none((j.get("timings") or {}).get("cache_n"))
+            if pt is None and ct is None:
+                # usage が返らない応答：jobs.usage と同じ推定（入力は 1.5字/トークン、
+                # ストリーミングは1チャンク≒1トークン）
+                stream = j.get("_stream") or {}
+                pt = round(rec["input_chars"] / 1.5)
+                ct = int(stream["chunks"]) if stream.get("chunks") else None
+                estimated = True
+            for name, v in (("prompt", pt), ("completion", ct), ("reasoning", rt), ("cached", ck)):
+                if v is None:
+                    continue
+                if name == "prompt":
+                    prompt = (prompt or 0) + v
+                elif name == "completion":
+                    completion = (completion or 0) + v
+                elif name == "reasoning":
+                    reasoning = (reasoning or 0) + v
+                else:
+                    cached = (cached or 0) + v
+            fr = (j.get("_stream") or {}).get("finish_reason")
+            if fr is None:
+                try:
+                    fr = j["choices"][0].get("finish_reason")
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    fr = None
+            if fr is not None:
+                finish = fr
+            if j.get("model"):
+                resp_model = j.get("model")
+        try:
+            pid = "mock" if MOCK else providers.active_provider_id()
+        except Exception:
+            pid = None
+        row = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "phase": rec["phase"],
+            "provider": pid,
+            "model": resp_model or model,
+            "input_chars": rec["input_chars"],
+            "prompt_tokens": prompt,
+            "cached_tokens": cached,
+            "completion_tokens": completion,
+            "reasoning_tokens": reasoning,
+            "estimated": estimated,
+            "ttft_s": (round(rec["first_token_at"] - rec["t0"], 3)
+                       if rec["first_token_at"] is not None else None),
+            "total_s": round(end - rec["t0"], 3),
+            "finish_reason": finish,
+            "ok": ok,
+        }
+        if error:
+            row["error"] = error
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        with _CALL_LOG_LOCK:
+            d = os.path.dirname(path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass
+
+
 def _report_usage(j, max_tokens, req_chars=0):
     """API応答の usage を取り出して USAGE_SINK に渡す。
 
@@ -331,6 +467,7 @@ def _report_usage(j, max_tokens, req_chars=0):
     サイドバーの Fill・速度が永遠に更新されなくなるため、リクエスト文字数と
     受信チャンク数から推定して埋める（rec["estimated"]=True で区別する）。
     """
+    _call_log_response(j)
     sink = USAGE_SINK.get()
     if not sink:
         return
@@ -641,6 +778,7 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                     if (c or t) and not phase_gen:
                         # 最初のチャンクが届いた＝読み込み（プリフィル）完了、生成開始。
                         phase_gen = True
+                        _call_log_first_token()
                         _phase_report("gen")
                     if content_len - checked_content >= 200 or think_len - checked_think >= 200:
                         checked_content, checked_think = content_len, think_len
@@ -1272,6 +1410,26 @@ _TRANSPORTS = {"local": _transport_local, "zai": _transport_external,
 
 def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
          progress=None, window=None, body=False, phase=None):
+    """chat 1回分の計測を記録してから本体（_chat_impl）を呼ぶ（#73 段階1）。
+
+    本体の引数・戻り値・例外はそのまま通す。
+    """
+    rec = _call_log_start(phase, system, user)
+    if rec is None:
+        return _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
+                          progress=progress, window=window, body=body, phase=phase)
+    try:
+        out = _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
+                         progress=progress, window=window, body=body, phase=phase)
+    except BaseException as e:
+        _call_log_finish(rec, model, False, error=type(e).__name__)
+        raise
+    _call_log_finish(rec, model, True)
+    return out
+
+
+def _chat_impl(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
+               progress=None, window=None, body=False, phase=None):
     """1回のチャット補完を行い、本文テキストを返す。model=None/'auto' ならロード中モデルを使う。
 
     本文または thinking が繰り返しループに入った場合は LoopDetectedError で
