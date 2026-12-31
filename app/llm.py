@@ -969,7 +969,41 @@ def _chat_once(payload, timeout_s):
     return box["j"]
 
 
-def build_payload(model, system, user, max_tokens, temperature):
+# 工程ごとの reasoning_effort（#97 H）。phase 文字列に含まれる語で工程を見分ける。
+# 上から順に最初に一致したものを使う。設定が空なら送らない（従来どおり）。
+REASONING_EFFORT_STEPS = (
+    ("revise", "2次修正", ("2次修正",)),
+    ("design", "生成指示書", ("生成指示書",)),
+    ("analysis", "文書解析・初期状態", ("文書を解析", "初期状態")),
+    ("plan", "展開計画", ("展開計画",)),
+    ("outline", "章概要", ("概要",)),
+    ("state", "状態更新", ("状態",)),
+    ("summary", "要約", ("要約",)),
+    ("body", "本文", ("本文",)),
+)
+REASONING_EFFORTS = ("low", "medium", "high")
+
+
+def reasoning_effort_step(phase):
+    """phase 文字列から工程キーを返す。分からなければ None。"""
+    if not phase:
+        return None
+    for key, _label, words in REASONING_EFFORT_STEPS:
+        if any(w in phase for w in words):
+            return key
+    return None
+
+
+def reasoning_effort_for(phase):
+    """この工程で送る reasoning_effort。未設定・不正な値なら None（送らない）。"""
+    step = reasoning_effort_step(phase)
+    if not step:
+        return None
+    v = (_setting(f"reasoning_effort_{step}") or "").strip().lower()
+    return v if v in REASONING_EFFORTS else None
+
+
+def build_payload(model, system, user, max_tokens, temperature, phase=None):
     """ローカル（XeStrata）へ送る chat/completions の本文を組み立てる（#41 PR ①）。
 
     reasoning_budget_tokens は llama.cpp 系の独自パラメータなので、ローカルにだけ
@@ -987,6 +1021,9 @@ def build_payload(model, system, user, max_tokens, temperature):
     rb = reasoning_budget()
     if rb > 0:
         payload["reasoning_budget_tokens"] = rb
+    effort = reasoning_effort_for(phase)
+    if effort:
+        payload["reasoning_effort"] = effort
     return payload
 
 
@@ -1570,7 +1607,7 @@ def _chat_impl(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=
                               progress=progress, phase=phase)
     if not base_url():
         raise RuntimeError("推論サーバーのURLが未設定です。Web UI の「設定」画面で接続先（XeStrata）を設定してください。")
-    payload = build_payload(model, system, user, max_tokens, temperature)
+    payload = build_payload(model, system, user, max_tokens, temperature, phase=phase)
     if _cancel_requested():
         raise JobCancelledError("ユーザーにより停止されました")
     transport = _TRANSPORTS["local"]

@@ -59,6 +59,15 @@ SETTINGS_ERRORS = {
 }
 
 
+
+def _effort_opts(key):
+    cur = (db.get_setting(key, "") or "").strip().lower()
+    out = f"<option value='' {'selected' if cur not in ('low', 'medium', 'high') else ''}>指定なし</option>"
+    for v in ("low", "medium", "high"):
+        out += f"<option value='{v}' {'selected' if cur == v else ''}>{v}</option>"
+    return out
+
+
 def _price_note(pid, m):
     if providers.is_free(pid, m["id"]):
         return ""
@@ -371,6 +380,15 @@ def settings_form(err: str = ""):
     {_num_row('Max Tokens：2次修正', 'max_tokens_revise', pipeline.revise_max_tokens(True), '2次修正も別スレッド実行のため、実行時はモデル切替時はこの値（2次用 Context Window の80%）、同モデル時は通常ウィンドウの80%（' + format(pipeline.revise_max_tokens(False), ',') + '）を自動使用します（表示値は実行値です）')}
     {_num_row('Temperature', 'temperature', pipeline.temperature())}
     {_num_row('思考予算 reasoning_budget_tokens（0＝サーバー任せ）', 'reasoning_budget_tokens', llm.reasoning_budget(), 'thinking の上限の目安です。ジョブ表示のメーター（budget）にも使います')}
+    <div class='row'>工程ごとの思考の強さ reasoning_effort（#97 H。指定なし＝送らない＝従来どおり。ローカルの接続先にだけ送ります。状態更新と2次修正で弱めると品質が落ちた実測があるため、変えるときは成果物を比べてください）</div>
+    <div class='row'>章概要<select name='reasoning_effort_outline'>{_effort_opts('reasoning_effort_outline')}</select></div>
+    <div class='row'>展開計画<select name='reasoning_effort_plan'>{_effort_opts('reasoning_effort_plan')}</select></div>
+    <div class='row'>生成指示書<select name='reasoning_effort_design'>{_effort_opts('reasoning_effort_design')}</select></div>
+    <div class='row'>本文<select name='reasoning_effort_body'>{_effort_opts('reasoning_effort_body')}</select></div>
+    <div class='row'>状態更新<select name='reasoning_effort_state'>{_effort_opts('reasoning_effort_state')}</select></div>
+    <div class='row'>要約<select name='reasoning_effort_summary'>{_effort_opts('reasoning_effort_summary')}</select></div>
+    <div class='row'>2次修正<select name='reasoning_effort_revise'>{_effort_opts('reasoning_effort_revise')}</select></div>
+    <div class='row'>文書解析・初期状態<select name='reasoning_effort_analysis'>{_effort_opts('reasoning_effort_analysis')}</select></div>
     <div class='row'><label><input type='checkbox' name='web_search_enabled' value='1' {'checked' if db.get_setting('web_search_enabled', '1') != '0' else ''}> Web検索を有効にする（用語・キャラクター検索。外部へ送るのは検索語のみ）</label></div>
     {_search_sources_html()}
     <div class='row'><label><input type='checkbox' name='show_fanfic_button' value='1' {'checked' if db.get_setting('show_fanfic_button', '1') != '0' else ''}> 二次創作ボタンを表示する</label></div>
@@ -482,6 +500,14 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   max_tokens_design: str = Form(""), max_tokens_chapter: str = Form(""),
                   max_tokens_summary: str = Form(""), max_tokens_revise: str = Form(""),
                   temperature: str = Form(""), reasoning_budget_tokens: str = Form(""),
+                  reasoning_effort_outline: str = Form(None),
+                  reasoning_effort_plan: str = Form(None),
+                  reasoning_effort_design: str = Form(None),
+                  reasoning_effort_body: str = Form(None),
+                  reasoning_effort_state: str = Form(None),
+                  reasoning_effort_summary: str = Form(None),
+                  reasoning_effort_revise: str = Form(None),
+                  reasoning_effort_analysis: str = Form(None),
                   web_search_enabled: str = Form(""),
                   show_fanfic_button: str = Form(""),
                   design_no_truncate: str = Form(""),
@@ -569,6 +595,12 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("design_no_truncate", "1" if design_no_truncate == "1" else "0")
     db.set_setting("loop_detect", "1" if loop_detect == "1" else "0")
     db.set_setting("loop_body_only", "1" if loop_body_only == "1" else "0")
+    # 工程ごとの reasoning_effort（#97 H）。欄の無い送信では変えない。空と不正な値は「指定なし」
+    for _k in ("outline", "plan", "design", "body", "state", "summary", "revise", "analysis"):
+        _v = locals().get(f"reasoning_effort_{_k}")
+        if _v is not None:
+            _v = _v.strip().lower()
+            db.set_setting(f"reasoning_effort_{_k}", _v if _v in ("low", "medium", "high") else "")
     db.set_setting("parser_retry", "1" if parser_retry == "1" else "0")
     db.set_setting("drop_source_after_analysis", "1" if drop_source_after_analysis == "1" else "0")
     # 再配置より前に Context Window を検証する。不正な値で各 Max Tokens を上書きしない
