@@ -351,3 +351,39 @@ def test_external_fallback_logs_switched_model(log_path, transport_env, monkeypa
         db.run("DELETE FROM settings WHERE key LIKE 'prov:%' OR key IN "
                "('llm_provider', 'reasoning_budget_tokens')")
         db.run("DELETE FROM live_state WHERE key LIKE 'popup:%' OR key='live:effective_model'")
+
+
+class _LoopSSE(_SSE):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        c = {"choices": [{"delta": {"reasoning_content": "この文は直したほうがよいか、もう一度考える。"}}]}
+        line = ("data: " + json.dumps(c, ensure_ascii=False) + "\n\n").encode()
+        try:
+            for _ in range(200):
+                self.wfile.write(line)
+                self.wfile.flush()
+        except OSError:
+            pass  # ループ検出で切断された
+
+
+def test_loop_failure_keeps_token_counts(log_path, transport_env, monkeypatch):
+    """ループ検出で止めた呼び出しも、止めた時点までの生成量を記録する（#144）。"""
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LoopSSE)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(llm, "base_url", lambda: f"http://127.0.0.1:{srv.server_port}")
+        with pytest.raises(llm.LoopDetectedError):
+            llm.chat("auto", "s", "u" * 30, phase="第1章 2次修正中")
+    finally:
+        srv.shutdown()
+    rows = _rows(log_path)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["ok"] is False and r["error"] == "LoopDetectedError"
+    assert r["estimated"] is True
+    assert r["completion_tokens"] > 0
+    assert r["prompt_tokens"] > 0
+    assert r["discarded_completion_tokens"] == 0

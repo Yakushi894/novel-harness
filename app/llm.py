@@ -890,7 +890,11 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                         cancel_clock = time.time()
                         if _cancel_requested():
                             raise JobCancelledError("ユーザーにより停止されました")
-    except (LoopDetectedError, _StreamUnsupported, JobCancelledError, ExternalAPIError):
+    except LoopDetectedError:
+        if not strict:
+            _report_partial()  # 止めた時点までの生成量も計測ログと使用量に残す（#144）
+        raise
+    except (_StreamUnsupported, JobCancelledError, ExternalAPIError):
         raise
     except httpx.HTTPError as e:
         nothing = chunks == 0 and not content_parts and not think_parts
