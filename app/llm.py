@@ -328,6 +328,7 @@ def _wait_before_retry(wait_s):
 # 止めないよう、書き込みの例外は握りつぶす。
 # 置き場所は環境変数 LLM_CALL_LOG。未設定なら DB と同じフォルダの llm_calls.jsonl。
 # LLM_CALL_LOG=0（off/false）で記録しない。
+# 10MiB を超える前に切り替え、現在のファイルと .1〜.3 の計4ファイルまで保持する。
 _CALL_LOG_LOCK = threading.Lock()
 _CALL_REC = contextvars.ContextVar("nh_call_rec", default=None)
 
@@ -345,14 +346,31 @@ def call_log_path():
         return ""
 
 
+_CALL_LOG_MAX_BYTES = 10 * 1024 * 1024  # 1ファイルの上限
+_CALL_LOG_BACKUPS = 3  # .1 〜 .3 まで残し、それより古いものは消す
+
+
 def _call_log_start(phase, system, user):
-    if not call_log_path():
+    path = call_log_path()
+    if not path:
         return None
-    rec = {"t0": time.monotonic(), "phase": phase,
+    t0 = time.monotonic()
+    rec = {"t0": t0, "path": path, "phase": phase,
            "input_chars": len(system or "") + len(user or ""),
+           "attempts": 0, "attempt_t0": t0,
            "first_token_at": None, "responses": []}
     _CALL_REC.set(rec)
     return rec
+
+
+def _call_log_attempt():
+    """送受信の試行を1回分開始する。TTFT は試行ごとに取り直す。"""
+    rec = _CALL_REC.get()
+    if rec is not None:
+        if rec["attempts"]:
+            rec["attempt_t0"] = time.monotonic()
+            rec["first_token_at"] = None
+        rec["attempts"] += 1
 
 
 def _call_log_first_token():
@@ -361,124 +379,28 @@ def _call_log_first_token():
         rec["first_token_at"] = time.monotonic()
 
 
-def _call_log_response(j):
+def _call_log_ttft(rec):
+    first = rec["first_token_at"]
+    return round(first - rec["attempt_t0"], 3) if first is not None else None
+
+
+def _call_log_response(j, req_chars=0):
     rec = _CALL_REC.get()
     if rec is not None and isinstance(j, dict):
-        rec["responses"].append(j)
+        # 応答ごとに、その試行の TTFT と入力字数を一緒に残す（応答自体は書き換えない）
+        rec["responses"].append((j, req_chars, _call_log_ttft(rec)))
 
 
 def _int_or_none(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
-def _call_log_finish(rec, model, ok, error=None):
-    """記録を1行書き出す。"""
-    _CALL_REC.set(None)
-    path = call_log_path()
-    if rec is None or not path:
-        return
-    try:
-        end = time.monotonic()
-        prompt = completion = reasoning = cached = None
-        estimated = False
-        finish = None
-        resp_model = None
-        # 通信断などで途中まで受信した試行も _report_usage に来る。最後の応答
-        # （成功した試行）だけを使い、再試行分を二重に数えない
-        for j in rec["responses"][-1:]:
-            u = j.get("usage") or {}
-            pt = _int_or_none(u.get("prompt_tokens"))
-            ct = _int_or_none(u.get("completion_tokens"))
-            details = u.get("completion_tokens_details") or {}
-            rt = _int_or_none(details.get("reasoning_tokens", u.get("reasoning_tokens")))
-            pdetails = u.get("prompt_tokens_details") or {}
-            ck = _int_or_none(pdetails.get("cached_tokens"))
-            if ck is None:
-                # llama.cpp 系の timings.cache_n（キャッシュから再利用した入力トークン）
-                ck = _int_or_none((j.get("timings") or {}).get("cache_n"))
-            if pt is None and ct is None:
-                # usage が返らない応答：jobs.usage と同じ推定（入力は 1.5字/トークン、
-                # ストリーミングは1チャンク≒1トークン）
-                stream = j.get("_stream") or {}
-                pt = round(rec["input_chars"] / 1.5)
-                ct = int(stream["chunks"]) if stream.get("chunks") else None
-                estimated = True
-            for name, v in (("prompt", pt), ("completion", ct), ("reasoning", rt), ("cached", ck)):
-                if v is None:
-                    continue
-                if name == "prompt":
-                    prompt = (prompt or 0) + v
-                elif name == "completion":
-                    completion = (completion or 0) + v
-                elif name == "reasoning":
-                    reasoning = (reasoning or 0) + v
-                else:
-                    cached = (cached or 0) + v
-            fr = (j.get("_stream") or {}).get("finish_reason")
-            if fr is None:
-                try:
-                    fr = j["choices"][0].get("finish_reason")
-                except (KeyError, IndexError, TypeError, AttributeError):
-                    fr = None
-            if fr is not None:
-                finish = fr
-            if j.get("model"):
-                resp_model = j.get("model")
-        try:
-            pid = "mock" if MOCK else providers.active_provider_id()
-        except Exception:
-            pid = None
-        row = {
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "phase": rec["phase"],
-            "provider": pid,
-            "model": resp_model or model,
-            "input_chars": rec["input_chars"],
-            "prompt_tokens": prompt,
-            "cached_tokens": cached,
-            "completion_tokens": completion,
-            "reasoning_tokens": reasoning,
-            "estimated": estimated,
-            "ttft_s": (round(rec["first_token_at"] - rec["t0"], 3)
-                       if rec["first_token_at"] is not None else None),
-            "total_s": round(end - rec["t0"], 3),
-            "finish_reason": finish,
-            "ok": ok,
-        }
-        if error:
-            row["error"] = error
-        line = json.dumps(row, ensure_ascii=False) + "\n"
-        with _CALL_LOG_LOCK:
-            d = os.path.dirname(path)
-            if d:
-                os.makedirs(d, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(line)
-    except Exception:
-        pass
-
-
-def _report_usage(j, max_tokens, req_chars=0):
-    """API応答の usage を取り出して USAGE_SINK に渡す。
-
-    thinking（reasoning）トークンは、サーバーが usage に内訳を含めて返す場合だけ分かる。
-    返らないサーバーでは reasoning_tokens=None になり、表示側は出力トークン総数で代替する。
-    ストリーミング応答に usage / timings が含まれないサーバー（XeStrata 等）では、
-    サイドバーの Fill・速度が永遠に更新されなくなるため、リクエスト文字数と
-    受信チャンク数から推定して埋める（rec["estimated"]=True で区別する）。
+def _estimate_tokens(j, req_chars=0):
+    """usage を取り出し、欠けている入力・出力トークン数をそれぞれ推定する。
+    jobs.usage（_report_usage）と計測ログで共通に使う。
     """
-    _call_log_response(j)
-    sink = USAGE_SINK.get()
-    if not sink:
-        return
     u = j.get("usage") or {}
-    details = u.get("completion_tokens_details") or {}
-    rt = details.get("reasoning_tokens", u.get("reasoning_tokens"))
-    # llama.cpp 系サーバーが返す処理速度（プリフィル／デコード）。無いサーバーでは None。
-    tm = j.get("timings") or {}
     pt, ct = u.get("prompt_tokens"), u.get("completion_tokens")
-    pre = tm.get("prompt_per_second") if isinstance(tm.get("prompt_per_second"), (int, float)) else None
-    dec = tm.get("predicted_per_second") if isinstance(tm.get("predicted_per_second"), (int, float)) else None
     estimated = False
     stream = j.get("_stream") or {}
     if not isinstance(pt, int) and req_chars:
@@ -497,6 +419,126 @@ def _report_usage(j, max_tokens, req_chars=0):
             if out_chars:
                 ct = round(out_chars / 1.5)
                 estimated = True
+    return pt, ct, estimated
+
+
+def _call_log_rotate(path, incoming):
+    """次の1行で上限を超えるなら、古いファイルを順にずらす（_CALL_LOG_LOCK 内で呼ぶ）。"""
+    try:
+        size = os.path.getsize(path)
+    except FileNotFoundError:
+        return
+    if size == 0 or size + incoming <= _CALL_LOG_MAX_BYTES:
+        return
+    for i in range(_CALL_LOG_BACKUPS - 1, 0, -1):
+        src = f"{path}.{i}"
+        if os.path.exists(src):
+            os.replace(src, f"{path}.{i + 1}")
+    os.replace(path, f"{path}.1")
+
+
+def _call_log_finish(rec, model, ok, error=None):
+    """記録を1行書き出す。"""
+    _CALL_REC.set(None)
+    if rec is None:
+        return
+    path = rec["path"]
+    try:
+        end = time.monotonic()
+        prompt = completion = reasoning = cached = None
+        estimated = False
+        finish = None
+        resp_model = None
+        ttft = _call_log_ttft(rec)
+        discarded = 0
+        # 通信断などで途中まで受信した試行も _report_usage に来る。最後の応答
+        # （成功した試行）だけを使い、再試行分を二重に数えない
+        responses = rec["responses"]
+        for prev, prev_chars, _ in responses[:-1]:
+            _, prev_ct, _ = _estimate_tokens(prev, prev_chars)
+            if isinstance(prev_ct, int):
+                discarded += prev_ct
+        if responses:
+            j, req_chars, ttft = responses[-1]
+            u = j.get("usage") or {}
+            pt, ct, estimated = _estimate_tokens(j, req_chars)
+            prompt = pt if isinstance(pt, int) else None
+            completion = ct if isinstance(ct, int) else None
+            details = u.get("completion_tokens_details") or {}
+            reasoning = _int_or_none(details.get("reasoning_tokens", u.get("reasoning_tokens")))
+            pdetails = u.get("prompt_tokens_details") or {}
+            cached = _int_or_none(pdetails.get("cached_tokens"))
+            if cached is None:
+                # llama.cpp 系の timings.cache_n（キャッシュから再利用した入力トークン）
+                cached = _int_or_none((j.get("timings") or {}).get("cache_n"))
+            finish = (j.get("_stream") or {}).get("finish_reason")
+            if finish is None:
+                try:
+                    finish = j["choices"][0].get("finish_reason")
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    finish = None
+            if j.get("model"):
+                resp_model = j.get("model")
+        try:
+            pid = "mock" if MOCK else providers.active_provider_id()
+        except Exception:
+            pid = None
+        row = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "phase": rec["phase"],
+            "provider": pid,
+            "model": resp_model or model,
+            "input_chars": rec["input_chars"],
+            "prompt_tokens": prompt,
+            "cached_tokens": cached,
+            "completion_tokens": completion,
+            "reasoning_tokens": reasoning,
+            "estimated": estimated,
+            # トークン数と同じ試行について、その試行の開始から最初のトークンまでの秒数
+            # （初回は chat の開始から）。total_s は再試行の待ちも含めた全体の秒数
+            "ttft_s": ttft,
+            "total_s": round(end - rec["t0"], 3),
+            "attempts": max(rec["attempts"], len(responses)),
+            "discarded_completion_tokens": discarded,
+            "finish_reason": finish,
+            "ok": ok,
+        }
+        if error:
+            row["error"] = error
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        with _CALL_LOG_LOCK:
+            d = os.path.dirname(path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            _call_log_rotate(path, len(line.encode("utf-8")))
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass
+
+
+def _report_usage(j, max_tokens, req_chars=0):
+    """API応答の usage を取り出して USAGE_SINK に渡す。
+
+    thinking（reasoning）トークンは、サーバーが usage に内訳を含めて返す場合だけ分かる。
+    返らないサーバーでは reasoning_tokens=None になり、表示側は出力トークン総数で代替する。
+    ストリーミング応答に usage / timings が含まれないサーバー（XeStrata 等）では、
+    サイドバーの Fill・速度が永遠に更新されなくなるため、リクエスト文字数と
+    受信チャンク数から推定して埋める（rec["estimated"]=True で区別する）。
+    """
+    _call_log_response(j, req_chars)
+    sink = USAGE_SINK.get()
+    if not sink:
+        return
+    u = j.get("usage") or {}
+    details = u.get("completion_tokens_details") or {}
+    rt = details.get("reasoning_tokens", u.get("reasoning_tokens"))
+    # llama.cpp 系サーバーが返す処理速度（プリフィル／デコード）。無いサーバーでは None。
+    tm = j.get("timings") or {}
+    pre = tm.get("prompt_per_second") if isinstance(tm.get("prompt_per_second"), (int, float)) else None
+    dec = tm.get("predicted_per_second") if isinstance(tm.get("predicted_per_second"), (int, float)) else None
+    pt, ct, estimated = _estimate_tokens(j, req_chars)
+    stream = j.get("_stream") or {}
     if dec is None and stream.get("seconds") and isinstance(ct, int) and stream["seconds"] > 1:
         dec = ct / stream["seconds"]
         estimated = True
@@ -913,6 +955,7 @@ def _transport_local(payload, model, max_tokens, timeout_s, progress=None, phase
     max_retries = retry_max()
     attempt = 0
     while True:
+        _call_log_attempt()
         try:
             try:
                 return _chat_streaming(payload, model, max_tokens, timeout_s, progress=progress)
@@ -1174,6 +1217,7 @@ def _transport_external(payload, model, max_tokens, timeout_s, progress=None, ph
         meter = {}
         providers.count_send(pid, billable)
         try:
+            _call_log_attempt()
             return _chat_streaming(send, model, send.get("max_tokens", max_tokens), idle,
                                    progress=progress, url=url, headers=headers, strict=True,
                                    meter=meter)
