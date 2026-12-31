@@ -1,4 +1,6 @@
 """用語集のルータ（#16 段階4で main.py から分離）。"""
+from urllib.parse import quote
+
 from fastapi import APIRouter, Form
 from fastapi.responses import RedirectResponse, PlainTextResponse
 import db
@@ -13,7 +15,8 @@ def glossary_index():
     rows = db.q("SELECT * FROM glossary ORDER BY term")
     items = "".join(
         f"<div class='card'><label><input type='checkbox' name='terms' value=\"{esc(r['term'])}\"> "
-        f"<a href='/glossary/view?term={esc(r['term'])}'><b>{esc(r['term'])}</b></a></label></div>"
+        f"<a href='/glossary/view?term={esc(quote(r['term'], safe=''))}'>"
+        f"<b>{esc(r['term'])}</b></a></label></div>"
         for r in rows)
     if rows:
         items = (

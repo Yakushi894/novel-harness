@@ -775,6 +775,82 @@ def set_stage(work_id, stage):
     db.run("UPDATE works SET stage=?, updated_at=? WHERE id=?", (stage, db.now(), work_id))
 
 
+# work_job / work_range がジョブ登録前に状態を変える工程（#83）
+_STAGE_CHANGING_KINDS = frozenset({
+    "analyze", "outline", "generate_chapters", "generate_thread",
+    "revise_all", "range_generate",
+})
+# 取り消し前の状態が残っていないときの戻し対象。wait_model は 1次出力後の
+# 停止状態でもあるので、ここには入れない
+_FALLBACK_RESTORE_STAGES = frozenset({
+    "analyzing", "outlining", "generating", "revising",
+})
+
+
+def _stage_before_key(work_id):
+    return f"work:{work_id}:stage_before_job"
+
+
+def remember_stage_before_job(work_id):
+    """ジョブ登録前の作品状態を覚える（#83）。
+
+    すでに待機・実行中のジョブがあるあいだは、最初に変える前の状態を残す。
+    """
+    key = _stage_before_key(work_id)
+    if db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
+              (work_id,)):
+        if db.one("SELECT key FROM settings WHERE key=?", (key,)):
+            return
+    w = db.one("SELECT stage FROM works WHERE id=?", (work_id,))
+    if not w:
+        return
+    db.set_setting(key, w["stage"] or "draft")
+
+
+def progress_stage(work_id):
+    """成果物と章の状態から、作品の進み具合を返す。
+
+    待機中ジョブの取り消し後に、ジョブ登録前へ変えた「生成中」などを戻すときに使う。
+    """
+    if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='final' LIMIT 1", (work_id,)):
+        return "done"
+    if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='draft' LIMIT 1", (work_id,)):
+        return "body_ready"
+    if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='plan' LIMIT 1", (work_id,)):
+        return "plans_ready"
+    if db.one("SELECT id FROM chapters WHERE work_id=? AND number>=1 AND outline<>'' LIMIT 1",
+              (work_id,)):
+        return "outline_review"
+    if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='analysis' LIMIT 1", (work_id,)):
+        return "analyzed"
+    return "draft"
+
+
+def restore_stage_if_idle(work_id, job_kind=None):
+    """待機中ジョブの取り消し後、実行中・待機中が無ければ状態を戻す（#83）。
+
+    work_job / work_range はジョブ登録前に作品の状態を変える。待機中の取り消しでは
+    ワーカーが動かないため、状態が「生成中」などのまま残っていた。状態を変えた
+    工程の取り消しのときだけ、登録前に覚えた状態へ戻す。実行中ジョブの停止は
+    ワーカー側が cancelled にするので、ここでは触らない。
+    """
+    if job_kind is not None and job_kind not in _STAGE_CHANGING_KINDS:
+        return
+    if db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
+              (work_id,)):
+        return
+    key = _stage_before_key(work_id)
+    saved = db.one("SELECT value FROM settings WHERE key=?", (key,))
+    if saved:
+        set_stage(work_id, saved["value"] or "draft")
+        db.run("DELETE FROM settings WHERE key=?", (key,))
+        return
+    w = db.one("SELECT stage FROM works WHERE id=?", (work_id,))
+    if not w or (w["stage"] or "draft") not in _FALLBACK_RESTORE_STAGES:
+        return
+    set_stage(work_id, progress_stage(work_id))
+
+
 def set_chapter_status(chapter_id, status):
     db.run("UPDATE chapters SET status=? WHERE id=?", (status, chapter_id))
     if status not in ("generating", "revising"):
@@ -1618,8 +1694,12 @@ def do_final_check(job, work):
     # 成果物 id の新しさで選ぶと、途中の章を再生成したときにその章の状態が渡る。
     state_text = current_state(work)
     names |= set(re.findall(r"【([^】]{1,20})】", state_text))
+    # 用語DBは全作品共通。この作品の用語メモがある語だけを登場チェックする（#83）
+    gloss_rows = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='glossary'",
+                      (work["id"],))
     for g in db.q("SELECT term FROM glossary"):
-        names.add(g["term"])
+        if glossary_artifacts_for(g["term"], gloss_rows):
+            names.add(g["term"])
     if names:
         all_text = "\n".join(t for _c, t, _k in bodies.values())
         missing = [nm for nm in sorted(names) if all_text.count(nm) == 0]
@@ -2270,6 +2350,20 @@ def glossary_filename(term) -> str:
     return f"glossary_{head}_{digest}.txt"
 
 
+def character_filename(name, origin="") -> str:
+    """キャラクター資料のファイル名（#83）。同じ名前でも原作が違えば衝突させない。
+
+    用語メモ（#27）と同じく、読みやすい先頭文字と名前＋原作のハッシュを付ける。
+    """
+    origin = origin or ""
+    head = re.sub(r"[^\w]+", "_", name)[:40]
+    origin_head = re.sub(r"[^\w]+", "_", origin)[:20]
+    digest = hashlib.sha1(f"{name}\0{origin}".encode("utf-8")).hexdigest()[:8]
+    if origin_head:
+        return f"character_{head}_{origin_head}_{digest}.txt"
+    return f"character_{head}_{digest}.txt"
+
+
 def _legacy_glossary_filename(term) -> str:
     """v2.0 までの用語メモのファイル名（先頭40文字のみ。衝突し得る）。"""
     return "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
@@ -2564,7 +2658,7 @@ def do_search_term(job, work):
                 label=f"{origin} {term}".strip(), material=material),
             max_tokens=max_tokens("max_tokens_design", "MAX_TOKENS_DESIGN", 8192),
             temperature=temperature(), phase="用語の意味を検索中")
-        fname = "character_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+        fname = character_filename(term, origin)
         save_artifact(work, None, "character", fname, profile)
         notify(f"【小説ハーネス】「{work['title']}」のキャラクター概要（{term}）を作成しました。")
     else:

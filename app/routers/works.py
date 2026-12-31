@@ -122,6 +122,10 @@ def work_detail(work_id: int):
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,))
     jobs = db.q("SELECT * FROM jobs WHERE work_id=? ORDER BY id DESC LIMIT 10", (work_id,))
     arts = db.q("SELECT * FROM artifacts WHERE work_id=? ORDER BY id DESC LIMIT 50", (work_id,))
+    # 素材は成果物一覧（最新50件）とは別に全件読む。成果物が増えると
+    # アップロード済みファイルが一覧から消えていた（#83）
+    sources = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id",
+                   (work_id,))
     analysis = pipeline.latest_artifact(work_id, None, "analysis")
 
     fanfic = int(w.get("fanfic") or 0) == 1
@@ -317,7 +321,7 @@ def work_detail(work_id: int):
         sch = next((c for c in chapters if c["number"] >= 1), None)  # 第0章は読み込んだ原稿
         src_names = "".join(
             f"<div>📄 {esc(os.path.basename(a['path']))}</div>"
-            for a in arts if a["kind"] == "source")
+            for a in sources)
         gen_inner = _single_gen_html(w, sch)
         single_html = f"""
     <div class='card'><h2>単章モード</h2>
@@ -385,7 +389,7 @@ def work_detail(work_id: int):
     source_html = "".join(
         f"<div>📄 <a href='/artifacts/{a['id']}'>{esc(os.path.basename(a['path']))}</a>"
         f" <span class='muted'>作成：{_fmt_ts(a['created_at'])}</span></div>"
-        for a in arts if a["kind"] == "source")
+        for a in sources)
     if source_html:
         source_html = "<p>アップロード済みファイル：</p>" + source_html
 
@@ -557,6 +561,7 @@ def work_job(work_id: int, kind: str = Form(...), confirm_outline: str = Form(""
              "generate_chapters": "generating", "generate_thread": "generating",
              "revise_all": "wait_model"}.get(kind)
     if stage:
+        pipeline.remember_stage_before_job(work_id)
         pipeline.set_stage(work_id, stage)
     enqueue(work_id, kind)
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -603,6 +608,7 @@ def work_range(work_id: int, range_mode: str = Form(...),
                    "regen": range_mode == "regen"}
     else:
         return PlainTextResponse("bad mode", status_code=400)
+    pipeline.remember_stage_before_job(work_id)
     pipeline.set_stage(work_id, "outlining")
     enqueue(work_id, "range_generate", payload)
     return back()
@@ -629,11 +635,19 @@ def work_add_chapter(work_id: int, number: int = Form(0)):
 
 @router.post("/jobs/{job_id}/cancel")
 def job_cancel(job_id: int):
-    row = db.one("SELECT work_id FROM jobs WHERE id=?", (job_id,))
+    row = db.one("SELECT work_id, kind FROM jobs WHERE id=?", (job_id,))
     # 実行中・待機中だけを停止にする。古い画面の「取消」で、完了・失敗済みの
     # 履歴が cancelled に書き換わらないようにする（#22）
-    db.run("UPDATE jobs SET status='cancelled', updated_at=? "
-           "WHERE id=? AND status IN ('queued','running')", (db.now(), job_id))
+    # 待機中だけを先に止める。取り消し時点でまだ queued なら、ワーカーは
+    # 状態を戻さないので、ここで作品の状態を戻す（#83）
+    cancelled_queued = db.run_count(
+        "UPDATE jobs SET status='cancelled', updated_at=? "
+        "WHERE id=? AND status='queued'", (db.now(), job_id))
+    if not cancelled_queued:
+        db.run("UPDATE jobs SET status='cancelled', updated_at=? "
+               "WHERE id=? AND status='running'", (db.now(), job_id))
+    elif row:
+        pipeline.restore_stage_if_idle(row["work_id"], row["kind"])
     return RedirectResponse(f"/works/{row['work_id']}" if row else "/", status_code=303)
 
 
