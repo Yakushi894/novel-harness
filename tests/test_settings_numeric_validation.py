@@ -115,6 +115,7 @@ def test_reasoning_budget_empty_keeps_value_and_zero_is_saved():
 @pytest.mark.parametrize("key,good,bad", [
     ("term_check_max", ["1", "20"], ["0", "21", "abc", "1.5"]),
     ("llm_retry_max", ["0", "3"], ["-1", "abc", "1_0"]),
+    ("loop_retry_max", ["0", "2"], ["-1", "abc", "1_0"]),
     ("llm_retry_wait_1", ["0", "60"], ["-1", "1.5", "x"]),
     ("llm_retry_wait_2", ["0", "300"], ["-10", "inf"]),
 ])
