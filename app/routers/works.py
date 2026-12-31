@@ -560,7 +560,7 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
 @router.post("/works/{work_id}/jobs")
 def work_job(work_id: int, kind: str = Form(...), confirm_outline: str = Form("")):
     if kind not in pipeline.HANDLERS:
-        return PlainTextResponse("bad kind", status_code=400)
+        return PlainTextResponse("不正な工程です", status_code=400)
     if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
         # 存在しない作品にジョブを積むと、ワーカーが work=None で落ちて
         # 孤児ジョブが failed で残る
@@ -623,7 +623,7 @@ def work_range(work_id: int, range_mode: str = Form(...),
         payload = {"from": lo, "to": hi, "redo": range_mode == "redo",
                    "regen": range_mode == "regen"}
     else:
-        return PlainTextResponse("bad mode", status_code=400)
+        return PlainTextResponse("不正なモードです", status_code=400)
     pipeline.remember_stage_before_job(work_id)
     pipeline.set_stage(work_id, "outlining")
     enqueue(work_id, "range_generate", payload)
