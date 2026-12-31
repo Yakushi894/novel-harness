@@ -403,7 +403,7 @@ def work_detail(work_id: int):
     {erotic_html}
     <div class='card'><h2>1. 続き読み込み（素材ファイル：Txt等）</h2>
     <form method='post' action='/works/{w['id']}/upload' enctype='multipart/form-data'>
-    <input type='file' name='file'> <button>アップロード</button></form>
+    <input type='file' name='file' accept='.txt,.md,.text,text/plain'> <button>アップロード</button></form>
     {source_html}
     <p>既存本文や設定資料を取り込むと、続き生成の起点になります。</p>
     <form method='post' action='/works/{w['id']}/jobs'><input type='hidden' name='kind' value='analyze'><button>初期文書解析を実行（アップロード済み文書から基礎資料を作成）</button></form>
