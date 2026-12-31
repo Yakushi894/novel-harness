@@ -248,8 +248,9 @@ if ($dir !== null && isset($_GET['download'])) {
 <div class="wrap">
 <?php if ($dir === null): ?>
   <header class="book"><h1>小説ハーネス出力</h1><div class="sub">完成した作品の一覧</div></header>
+  <?php $works = list_works(); ?>
   <ul class="works">
-  <?php foreach (list_works() as $w): ?>
+  <?php foreach ($works as $w): ?>
     <li>
       <span><a class="wt" href="?work=<?= e($w['slug']) ?>"><?= e($w['title']) ?></a>
       <span class="wc">（全<?= $w['chapters'] ?>章<?= $w['draft'] ? '・下書き' : '' ?>）</span></span>
@@ -257,7 +258,7 @@ if ($dir !== null && isset($_GET['download'])) {
     </li>
   <?php endforeach; ?>
   </ul>
-  <?php if (!list_works()): ?><p>完成した作品はまだありません。</p><?php endif; ?>
+  <?php if (!$works): ?><p>完成した作品はまだありません。</p><?php endif; ?>
 <?php else: ?>
   <header class="book">
     <h1><?= e($title) ?></h1>
