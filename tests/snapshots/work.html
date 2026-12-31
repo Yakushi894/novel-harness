@@ -83,7 +83,7 @@ h1{margin-top:.2em}
     <div class='card'><h2>描写レベル（R-18）</h2><p>現在：<b>標準</b></p><form method='post' action='/works/N/erotic_level'><select name='level'><option value='4'>OFF</option><option value='0'>抑えめ</option><option value='1' selected>標準</option><option value='2'>強め</option><option value='3'>最強</option></select> <button>変更する</button></form><p>性的な描写の強さと配分を、生成プロンプトへの誘導文で調整します（標準＝従来どおり、誘導なし）。強め・最強は成人向け（R-18）作品向けです。章ごとに上書きもできます（章ページで設定）。</p><p>外部API（Z.ai等）で使う作品は OFF を推奨します（センシティブ判定で生成が止まることがあります。強め・最強はローカル専用推奨）。ただし、設定・資料など入力した文章自体にセンシティブな内容がある場合は、OFF でも外部では止まることがあります。</p></div>
     <div class='card'><h2>1. 続き読み込み（素材ファイル：Txt等）</h2>
     <form method='post' action='/works/N/upload' enctype='multipart/form-data'>
-    <input type='file' name='file'> <button>アップロード</button></form>
+    <input type='file' name='file' accept='.txt,.md,.text,text/plain'> <button>アップロード</button></form>
     
     <p>既存本文や設定資料を取り込むと、続き生成の起点になります。</p>
     <form method='post' action='/works/N/jobs'><input type='hidden' name='kind' value='analyze'><button>初期文書解析を実行（アップロード済み文書から基礎資料を作成）</button></form>
