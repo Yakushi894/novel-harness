@@ -91,3 +91,30 @@ def test_outline_change_without_body_sets_outlined():
     assert got["status"] == "outlined"
     assert db.one("SELECT stage FROM works WHERE id=?", (w["id"],))["stage"] == "outline_review"
     assert not any(NOTICE in n for n in _notices(w["id"]))
+
+
+def test_title_only_crlf_outline_is_not_treated_as_change():
+    w = make_work(num_chapters=1)
+    outline = "港へ向かう。\n灯台を見る。"
+    ch = make_chapter(w, 1, title="旧題", outline=outline, status="generated")
+    pipeline.save_artifact(w, ch, "draft", "ch001.txt", "本文")
+    _save(ch, "新題", outline.replace("\n", "\r\n"))
+    got = _chapter(ch["id"])
+    assert got["title"] == "新題"
+    assert got["outline"] == outline
+    assert got["status"] == "generated"
+    assert not any(NOTICE in n for n in _notices(w["id"]))
+
+
+def test_save_during_generating_keeps_status():
+    w = make_work(num_chapters=1)
+    ch = make_chapter(w, 1, title="題", outline="概要", status="generating")
+    _save(ch, "新題", "概要")
+    got = _chapter(ch["id"])
+    assert got["title"] == "新題"
+    assert got["status"] == "generating"
+    _save(ch, "新題", "書き換えた概要")
+    got = _chapter(ch["id"])
+    assert got["outline"] == "書き換えた概要"
+    assert got["status"] == "generating"
+    assert any(NOTICE in n for n in _notices(w["id"]))

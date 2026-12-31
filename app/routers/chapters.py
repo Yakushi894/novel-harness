@@ -362,8 +362,17 @@ def chapter_outline_regen(chapter_id: int):
     return RedirectResponse(f"/chapters/{chapter_id}", status_code=303)
 
 
+def _norm_newlines(text):
+    """textarea が送る \\r\\n を、DB 側の \\n に揃える。"""
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _chapter_has_body(ch):
-    """本文（1次出力または2次修正）がある章か。状態と成果物の両方を見る。"""
+    """本文（1次出力または2次修正）がある章か。状態と成果物の両方を見る。
+
+    generating／revising も本文あり扱いにする。実行中に outlined へ戻すと、
+    ジョブ完了前に「1次出力」の対象へ入り、状態表示も崩れるため。
+    """
     if ch["status"] in ("generating", "generated", "revising", "final"):
         return True
     return bool(pipeline.latest_artifact(ch["work_id"], ch["id"], "final")
@@ -381,7 +390,8 @@ def chapter_save(chapter_id: int, title: str = Form(""), outline: str = Form("")
     ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
     if not ch:
         return RedirectResponse("/", status_code=303)
-    outline_changed = outline != (ch["outline"] or "")
+    outline = _norm_newlines(outline)
+    outline_changed = outline != _norm_newlines(ch["outline"])
     has_body = _chapter_has_body(ch)
     if has_body:
         db.run("UPDATE chapters SET title=?, outline=? WHERE id=?",
