@@ -52,6 +52,7 @@ SETTINGS_ERRORS = {
     "keycleared_sakura": "さくらの AI Engine の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "keycleared_compat": "その他の OpenAI 互換 API の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "compat_incomplete": "その他の OpenAI 互換 API を使うには、接続先 URL とモデルが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
+    "webhook": "Synology Chat の Webhook URL は http:// か https:// で始まる URL だけ保存できます。Webhook URL は変更していません（ほかの設定は保存しました）。",
     "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
 }
 
@@ -242,9 +243,14 @@ def _search_sources_html():
 
 def _webhook_status():
     """Webhook URL の状態だけを返す（URL そのものは出さない・#45）。"""
-    if db.get_setting("chat_webhook_url", ""):
+    saved = db.get_setting("chat_webhook_url", "")
+    if saved:
+        if not notify.is_valid_webhook_url(saved):
+            return "保存済みの URL の形式が不正です（通知は送信されません。正しい URL を入れ直すか、削除してください）"
         return "設定済み"
     if notify.ENV_WEBHOOK:
+        if not notify.is_valid_webhook_url(notify.ENV_WEBHOOK):
+            return "環境変数 CHAT_WEBHOOK_URL の形式が不正です（通知は送信されません）"
         return "環境変数で設定済み"
     return "未設定"
 
@@ -539,7 +545,12 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("revise_model_hint", revise_model_hint.strip())
     # #45：Webhook URL は API キーと同じ扱い（空欄なら変えない・消すのは明示の操作）
     if chat_webhook_url.strip():
-        db.set_setting("chat_webhook_url", chat_webhook_url.strip())
+        hook = chat_webhook_url.strip()
+        # #115：http:// か https:// で始まり、ホスト名がある URL だけ保存する
+        if notify.is_valid_webhook_url(hook):
+            db.set_setting("chat_webhook_url", hook)
+        else:
+            errs.append("webhook")
     elif chat_webhook_clear == "1":
         db.set_setting("chat_webhook_url", "")
     db.set_setting("web_search_enabled", "1" if web_search_enabled == "1" else "0")
