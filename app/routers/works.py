@@ -302,7 +302,7 @@ def work_detail(work_id: int):
 
     single_html = ""
     if (w.get("mode") or "switch") == "single":
-        sch = chapters[0] if chapters else None
+        sch = next((c for c in chapters if c["number"] >= 1), None)  # 第0章は読み込んだ原稿
         src_names = "".join(
             f"<div>📄 {esc(os.path.basename(a['path']))}</div>"
             for a in arts if a["kind"] == "source")
@@ -656,7 +656,8 @@ async def work_single_act(work_id: int, notes: str = Form(""), file: UploadFile 
             pipeline.save_artifact(w, None, "source", name, text)
             if enc == "cp932":
                 pipeline.add_notice(w, "素材を Shift_JIS として読み込みました")
-    chs = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work_id,))
+    # 第0章（続き作品で読み込んだ原稿）は生成の対象にしない
+    chs = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 ORDER BY number", (work_id,))
     if chs and chs[0]["status"] in ("generating", "revising"):
         return RedirectResponse(f"/works/{work_id}", status_code=303)  # 生成中は何もしない
     if not chs or chs[0]["status"] in ("outlined", "pending"):

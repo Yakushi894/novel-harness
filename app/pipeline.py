@@ -1888,9 +1888,15 @@ def revise_chapters(job, work, chapters, model_changed=False):
     for ch in chapters:
         if _cancelled(job):
             return False
-        set_chapter_status(ch["id"], "revising")
+        if ch["number"] < 1:
+            continue  # 第0章（読み込んだ著者の原稿）は決して書き換えない
         draft = latest_artifact(work["id"], ch["id"], "draft")
         body = read_text(draft["path"]) if draft else ""
+        if not body.strip():
+            # 空の本文を渡すと、モデルの創作が完成稿として保存されてしまう
+            add_notice(work, f"第{ch['number']}章は1次出力の本文が無いため、2次修正を飛ばしました。")
+            continue
+        set_chapter_status(ch["id"], "revising")
         pw = progress_writer(work, ch, "2次修正")
         try:
             revised = llm.chat(
@@ -2014,10 +2020,11 @@ def do_revise_all(job, work):
     """2次修正：モデルが切り替わったことを API で検知してから改修する。切替待ちは無期限。
 
     スレッドモードの作品では切替を待たず、現在のモデルのまま即時実行する。
+    第0章（続き作品で読み込んだ著者の原稿）は対象にしない。
     """
     if work_mode(work) == "thread":
         set_stage(work["id"], "revising")
-        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
         if not revise_chapters(job, work, chapters):
             return
         set_stage(work["id"], "done")
@@ -2032,7 +2039,7 @@ def do_revise_all(job, work):
         new_model = providers.revise_model(pid)
         set_stage(work["id"], "revising")
         db.set_setting(f"work:{work['id']}:revise_model", new_model)
-        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
         token = llm.MODEL_OVERRIDE.set(new_model)
         try:
             ok = revise_chapters(job, work, chapters, model_changed=new_model != main_model)
@@ -2068,7 +2075,7 @@ def do_revise_all(job, work):
 
     set_stage(work["id"], "revising")
     db.set_setting(f"work:{work['id']}:revise_model", str(new_model or ""))
-    chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+    chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
     if not revise_chapters(job, work, chapters, model_changed=True):
         return
     set_stage(work["id"], "done")
@@ -2374,6 +2381,8 @@ def do_regen_chapter(job, work):
                 (payload.get("chapter_id"), work["id"]))
     if not ch:
         raise RuntimeError("再生成する章が見つかりません。")
+    if ch["number"] < 1:
+        raise RuntimeError("第0章（読み込んだ文書）は再生成できません。")
     notes = (payload.get("notes") or "").strip()
     prev_status = ch["status"]
     set_chapter_status(ch["id"], "generating")
@@ -2649,6 +2658,8 @@ def do_regen_full(job, work):
                 (payload.get("chapter_id"), work["id"]))
     if not ch:
         raise RuntimeError("再生成する章が見つかりません。")
+    if ch["number"] < 1:
+        raise RuntimeError("第0章（読み込んだ文書）は再生成できません。")
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work["id"],))
     _expand_one_plan(work, ch, chapters)
     do_regen_chapter(job, work)
