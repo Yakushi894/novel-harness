@@ -2167,6 +2167,20 @@ def glossary_filename(term) -> str:
     return f"glossary_{head}_{digest}.txt"
 
 
+def character_filename(name, origin="") -> str:
+    """キャラクター資料のファイル名（#83）。同じ名前でも原作が違えば衝突させない。
+
+    用語メモ（#27）と同じく、読みやすい先頭文字と名前＋原作のハッシュを付ける。
+    """
+    origin = origin or ""
+    head = re.sub(r"[^\w]+", "_", name)[:40]
+    origin_head = re.sub(r"[^\w]+", "_", origin)[:20]
+    digest = hashlib.sha1(f"{name}\0{origin}".encode("utf-8")).hexdigest()[:8]
+    if origin_head:
+        return f"character_{head}_{origin_head}_{digest}.txt"
+    return f"character_{head}_{digest}.txt"
+
+
 def _legacy_glossary_filename(term) -> str:
     """v2.0 までの用語メモのファイル名（先頭40文字のみ。衝突し得る）。"""
     return "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
@@ -2421,7 +2435,7 @@ def do_search_term(job, work):
                 label=f"{origin} {term}".strip(), material=material),
             max_tokens=max_tokens("max_tokens_design", "MAX_TOKENS_DESIGN", 8192),
             temperature=temperature(), phase="用語の意味を検索中")
-        fname = "character_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+        fname = character_filename(term, origin)
         save_artifact(work, None, "character", fname, profile)
         notify(f"【小説ハーネス】「{work['title']}」のキャラクター概要（{term}）を作成しました。")
     else:
