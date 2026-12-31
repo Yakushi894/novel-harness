@@ -11,6 +11,8 @@ import os
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 
 import db
 from urllib.parse import unquote, urlsplit
@@ -30,6 +32,90 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="novel-harness", lifespan=_lifespan)
+
+
+_VALIDATION_LABELS = {
+    "number": "章番号",
+    "num_chapters": "章数",
+    "min_chars": "章の最低文字数",
+    "level": "描写レベル",
+    "fanfic": "二次創作",
+    "web_search": "Web検索",
+    "from_ch": "開始章",
+    "to_ch": "終了章",
+    "range_mode": "範囲指定の種類",
+    "continuation": "続き読み込み",
+    "title": "タイトル",
+    "request": "欲しい内容",
+    "settings": "設定資料",
+    "mode": "モード",
+    "kind": "工程",
+    "term": "用語",
+    "file": "ファイル",
+    "source_file": "素材ファイル",
+    "work_id": "作品ID",
+    "chapter_id": "章ID",
+    "artifact_id": "成果物ID",
+    "job_id": "ジョブID",
+    "outline": "概要",
+    "notes": "補足",
+    "token": "UIトークン",
+}
+_NUMBER_ERRORS = {"int_parsing", "int_type", "int_from_float", "float_parsing",
+                  "float_type", "decimal_parsing", "decimal_type", "finite_number"}
+
+
+def _validation_field_name(e) -> str:
+    loc = list(e.get("loc") or ())
+    if not loc:
+        return ""
+    # リストの添字ではなく、項目名を出す
+    rest = [x for x in (loc[1:] or loc) if not isinstance(x, int)]
+    raw = str(rest[-1] if rest else loc[-1])
+    return _VALIDATION_LABELS.get(raw, raw)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    """フォームの入力が不正なとき、英語の JSON ではなく日本語の案内を出す（#116）。
+
+    ブラウザの画面遷移には共通レイアウトの日本語ページ、画面内の fetch による
+    フォーム送信には日本語の平文を返す。JSON を期待する要求は従来どおり JSON。
+    """
+    accept = request.headers.get("accept", "")
+    content_type = request.headers.get("content-type", "").lower()
+    wants_html = "text/html" in accept
+    is_form = (content_type.startswith("application/x-www-form-urlencoded")
+               or content_type.startswith("multipart/form-data"))
+    if not wants_html and not (is_form and "application/json" not in accept):
+        return await request_validation_exception_handler(request, exc)
+
+    errors = exc.errors()
+    fields = "、".join(dict.fromkeys(
+        name for name in (_validation_field_name(e) for e in errors) if name))
+    messages = ["送られた内容に、形式が正しくない項目があります。"]
+    types = {e.get("type", "") for e in errors}
+    if "missing" in types:
+        messages.append("必須の項目を入力してください。")
+    if types & _NUMBER_ERRORS:
+        messages.append("数値の欄には数字を入れてください。")
+
+    # ログイン前の画面では、作品一覧を含む共通レイアウトを出さない
+    if not wants_html or not authed(request):
+        text = "入力が正しくありません。" + "".join(messages)
+        if fields:
+            text += f"対象の項目：{fields}"
+        return PlainTextResponse(text, status_code=422)
+
+    detail = f"<p>対象の項目：{esc(fields)}</p>" if fields else ""
+    body = ("<div class='card'>"
+            + "".join(f"<p>{esc(m)}</p>" for m in messages)
+            + detail
+            + "<p><a href='javascript:history.back()'>前の画面に戻る</a> ／ <a href='/'>作品一覧へ</a></p>"
+            "</div>")
+    resp = page("入力が正しくありません", body)
+    resp.status_code = 422
+    return resp
 
 
 from ui.helpers import (FLOW_STEPS, JOB_STATUS_STYLE, MIN_CHARS_CHOICES,
