@@ -81,7 +81,10 @@ def test_invalid_stored_or_env_webhook_warns_and_is_not_sent(monkeypatch, capsys
     notify.notify("保存値の通知")
 
     out = capsys.readouterr().out
-    assert out.count("[notify:error] Webhook URL の形式が不正です") == 2
+    # 背景ワーカーが他のテストのジョブ完了通知を同じ標準出力へ出すことがあるため、
+    # 接頭辞の総数ではなく、このテスト自身の通知文が付いた行だけを数える
+    assert out.count("[notify:error] Webhook URL の形式が不正です / 環境変数の通知") == 1
+    assert out.count("[notify:error] Webhook URL の形式が不正です / 保存値の通知") == 1
     assert "SECRET-OLD" not in out
 
     # 正しい URL を入れ直すと、通常の表示に戻る
