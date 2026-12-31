@@ -625,7 +625,12 @@ def sys_note(work, ch=None):
     return "".join("\n" + p for p in parts)
 
 
-def settings_text(work, ctx=None, ch=None):
+def drop_source_after_analysis():
+    """続き物で、解析結果があるときは既存文書の全文を載せない設定（#97 D）。既定は OFF。"""
+    return db.get_setting("drop_source_after_analysis", "0") == "1"
+
+
+def settings_text(work, ctx=None, ch=None, omit_source=False):
     """設定資料一式。描写レベルの誘導文も、user 側に効かせるためここに含める。
 
     sys_note と同じく、章単位の工程からは ch 付きで呼ぶこと。作品の既定値のまま
@@ -643,7 +648,15 @@ def settings_text(work, ctx=None, ch=None):
         parts.append("【用語メモ】\n" + read_text(a["path"]))
     for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='character' ORDER BY id", (work["id"],)):
         parts.append("【キャラクター資料】\n" + read_text(a["path"]))
-    for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id", (work["id"],)):
+    sources = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source' ORDER BY id", (work["id"],))
+    has_analysis = bool(db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='analysis' LIMIT 1", (work["id"],)))
+    if omit_source and sources and has_analysis and drop_source_after_analysis():
+        # 解析結果は上に載せてある。全文の代わりに、続きとして書くことだけ伝える
+        parts.append("【既存文書（第0章）】\n"
+                     "既存文書の全文は、初期文書解析の結果があるため省略しています。"
+                     "生成する章は既存文書の続きとして新しい内容にしてください。")
+        sources = []
+    for a in sources:
         parts.append("【既存文書（第0章）】\n"
                      "以下は、ユーザーがアップロードした既に書かれた前文です。文体と設定の参照用であり、"
                      "生成する章はこの続きとして新しい内容にしてください。この文書の内容を、そのまま、"
@@ -1567,7 +1580,7 @@ def _ensure_final_state(work, ch, chapters, sections):
         raw = llm.chat(
             "auto", prompts.FINAL_STATE_SYSTEM + sys_note(work, ch),
             prompts.FINAL_STATE_USER.format(
-                settings=settings_text(work, ch=ch), outlines=outlines_text(work),
+                settings=settings_text(work, ch=ch, omit_source=True), outlines=outlines_text(work),
                 number=ch["number"], title=ch["title"],
                 detail=sections.get("詳細概要", ""),
                 content=sections.get("章内容詳細", ""),
@@ -1623,7 +1636,7 @@ def _expand_one_plan(work, ch, chapters):
     """
     start_state = plan_start_state(work, ch, chapters)
     user = prompts.PLAN_EXPAND_USER.format(
-        settings=settings_text(work, ch=ch), outlines=outlines_text(work),
+        settings=settings_text(work, ch=ch, omit_source=True), outlines=outlines_text(work),
         number=ch["number"], title=ch["title"], outline=ch["outline"],
         start_state=start_state,
         final_note=_final_note(work, ch, chapters), notes_block="")
@@ -1827,7 +1840,7 @@ def do_regen_plan(job, work):
     text = llm.chat(
         "auto", prompts.PLAN_REGEN_SYSTEM + sys_note(work, ch),
         prompts.PLAN_REGEN_USER.format(
-            settings=settings_text(work, ch=ch),
+            settings=settings_text(work, ch=ch, omit_source=True),
             number=ch["number"], title=ch["title"],
             detail=sections.get("詳細概要", ""),
             start_state=sections.get("章開始時の状態", ""),
@@ -2194,7 +2207,7 @@ def revise_chapters(job, work, chapters, model_changed=False):
             revised = llm.chat(
                 "auto", prompts.REVISE_SYSTEM + sys_note(work, ch),
                 prompts.REVISE_USER.format(
-                    settings=settings_text(work, ctx=eff_ctx, ch=ch),
+                    settings=settings_text(work, ctx=eff_ctx, ch=ch, omit_source=True),
                     number=ch["number"], title=ch["title"], text=body),
                 max_tokens=revise_max_tokens(model_changed),
                 temperature=temperature(), progress=pw, body=True,

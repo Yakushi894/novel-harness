@@ -1361,3 +1361,9 @@ PR #62（Grok・Muse の両レビュー承認）を取り込んだ。#41 の最�
 - **存在しない作品への 404（#84、PR #102）**：`POST /works/{id}/jobs`・`/search` が作品の存在を確認せず孤児ジョブを積んでいた問題を修正し、あわせて meta／fanfic／websearch／erotic_level／plan_cascade も作品が無ければ 404 を返すようにした（範囲生成は既に 404 だった）
 - Claude／Cursor が実装し、Muse が全 PR を精読＋統合ツリーでテスト検証。常設委任により版上げ・リリースは Muse が実施
 - テストは 482 件全緑（test_plan_state_from_code・test_revise_drop_outline・test_llm_call_log_ids・test_missing_work_jobs を追加）
+
+## 151. 続き物で、解析後は展開計画と2次修正から既存文書の全文を外す（#97 D）
+
+- 設定 `drop_source_after_analysis`（設定画面のチェック、既定 OFF）を追加した。
+- ON かつ初期文書解析の結果があるとき、展開計画（各章を展開・計画の再生成・最終章の終了状態の補完）と2次修正の入力では、既存文書の全文を載せず、解析結果があるため省略した旨の短い注記に置き換える。
+- 解析結果がまだ無いとき、および他の工程では、従来どおり全文を載せる。既定を OFF にしたのは、#97 で既定が決まっていないため。
