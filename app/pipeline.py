@@ -1972,7 +1972,7 @@ def do_generate_chapters(job, work):
         return
     set_stage(work["id"], "wait_model")
     notify(f"【小説ハーネス】「{work['title']}」の1次出力が終了しました（使用モデル：{llm.loaded_model()}）。"
-           "2次修正に使うモデルへ切り替えて下さい。")
+           "2次修正に使うモデルへ切り替えてください。")
 
 
 def _missing_state_message(work, number):
@@ -1993,7 +1993,7 @@ def _missing_state_message(work, number):
         if has_body:
             return (f"第{number}章の終了状態（キャラ表含む）がありません。"
                     f"第{number}章の本文はあるので、章ページで「本文＋状態（再）生成」を押して"
-                    f"終了状態を作り直してください（展開計画から作り直す場合は「展開計画～終了状態まで自動再生成」でも構いません）。")
+                    f"終了状態を作り直してください（展開計画から作り直す場合は「展開計画〜終了状態まで自動再生成」でも構いません）。")
         return (f"第{number}章の終了状態（キャラ表含む）がありません。"
                 f"第{number}章の章ページで「本文＋状態（再）生成」を押して、"
                 f"第{number}章の本文と終了状態を作ってください。")
@@ -2049,7 +2049,7 @@ def _do_range_regen(job, work, lo, hi):
 
     章概要はそのまま使う。修正概要がある章はそれを参考にし（展開計画は
     修正概要を実効概要として作り直し、本文は章ページのステップ2と同じ
-    修正概要フローで再生成）、無い章は詳細概要～終了状態まで展開計画を
+    修正概要フローで再生成）、無い章は詳細概要〜終了状態まで展開計画を
     作り直してから本文を再生成する（生成指示書も作り直す）。
     2次修正済み（final）の章も対象で、final は前版に残して1次出力に戻る。
     """
@@ -2066,7 +2066,7 @@ def _do_range_regen(job, work, lo, hi):
         if not rev_text and not (ch["outline"] or "").strip():
             _range_one_outline(work, ch)
             ch = db.one("SELECT * FROM chapters WHERE id=?", (ch["id"],)) or ch
-        # 展開計画（詳細概要～終了状態）を今の実効概要から作り直す
+        # 展開計画（詳細概要〜終了状態）を今の実効概要から作り直す
         ch_eff = {k: ch[k] for k in ch.keys()}
         if rev_text:
             ch_eff["outline"] = rev_text
@@ -2088,7 +2088,7 @@ def _do_range_regen(job, work, lo, hi):
     else:
         set_stage(work["id"], "wait_model")
         notify(f"【小説ハーネス】「{work['title']}」の指定章再生成（第{lo}章〜第{hi}章）の1次出力が終わりました。"
-               "2次修正に使うモデルへ切り替えて下さい。")
+               "2次修正に使うモデルへ切り替えてください。")
 
 
 def do_range_generate(job, work):
@@ -2166,7 +2166,7 @@ def do_range_generate(job, work):
     else:
         set_stage(work["id"], "wait_model")
         notify(f"【小説ハーネス】「{work['title']}」の範囲生成（第{lo}章〜第{hi}章）の1次出力が終わりました。"
-               "2次修正に使うモデルへ切り替えて下さい。")
+               "2次修正に使うモデルへ切り替えてください。")
 
 
 def revise_chapters(job, work, chapters, model_changed=False):
@@ -2348,7 +2348,7 @@ def do_revise_all(job, work):
     from_model = db.get_setting(f"work:{work['id']}:draft_model", "")
     hint = revise_hint()
     notify(f"【小説ハーネス】「{work['title']}」2次修正の待機中です。"
-           f"現在のモデル（{llm.loaded_model() or from_model or '不明'}）から、修正用モデルに切り替えて下さい。")
+           f"現在のモデル（{llm.loaded_model() or from_model or '不明'}）から、修正用モデルに切り替えてください。")
 
     def on_wait(elapsed):
         notify(f"【小説ハーネス】「{work['title']}」はモデル切替待ちです（{int(elapsed // 3600)}時間経過）。")
@@ -3001,7 +3001,7 @@ def do_revise_more(job, work):
 
 
 def do_regen_full(job, work):
-    """「展開計画～終了状態まで自動再生成」：この章の展開計画を作り直し、
+    """「展開計画〜終了状態まで自動再生成」：この章の展開計画を作り直し、
     続けて本文＋終了状態・要約を再生成する（本文側は do_regen_chapter 本体を共用）。
 
     v1.62 で「終了状態のみ（再）生成」を廃止し（ユーザー指示）、計画から

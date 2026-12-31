@@ -13,7 +13,7 @@ JOB_LABELS = {"analyze": "初期文書解析", "outline": "各章概要の生成
               "regen_plan": "展開計画の再生成", "generate_chapters": "本文生成（1次出力）",
               "generate_thread": "章ごとスレッド生成", "revise_all": "2次修正",
               "regen_chapter": "本文の再生成",
-              "regen_full": "展開計画～終了状態まで自動再生成",
+              "regen_full": "展開計画〜終了状態まで自動再生成",
               "revise_outline": "修正概要の作成",
               "revise_more": "修正概要への追記＋本文の再生成",
               "revise_append": "修正概要への追記（概要のみ）",
