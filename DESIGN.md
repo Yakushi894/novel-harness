@@ -1353,3 +1353,10 @@ PR #62（Grok・Muse の両レビュー承認）を取り込んだ。#41 の最�
 - **高速化の計測土台（#73 段階1、PR #85）**：`llm.chat` の呼び出しごとに、phase・接続先・モデル・入力字数・prompt／cached／completion／reasoning トークン・TTFT・総時間・試行回数・finish_reason を JSONL（DB と同じフォルダの `llm_calls.jsonl`、環境変数 `LLM_CALL_LOG` で変更・無効化可）に追記する。10MiB でローテーション（計4ファイル）。記録の失敗で生成は止めない。生成内容・プロンプト・課金ガードには触らない
 - Cursor／Claude が実装し、Muse が全 PR を精読＋統合ツリーでテスト検証。常設委任により版上げ・リリースは Muse が実施
 - テストは 449 件全緑（test_llm_call_log・test_final_check_state・test_plan_keeps_body_state・test_range_final_chapter・test_chapter_save_status・test_term_check_retry・test_ui_terms_fixes・test_source_list・test_reserved_source_migration を追加）
+
+## 149. v4.2.5：本文生成で、章の到達点を作る出来事まで禁じていたのを直す（PR #98）
+
+- バグ：「書いてはいけない範囲」が、次章の開始状態（＝この章の「章終了時の状態」と同じ内容で、この章の到達点）について「この状態を作る出来事は次章の担当です。その出来事そのものを書かないでください」と指示していた。到達点を作る出来事まで禁じると、章が計画どおりの終了状態にたどり着けない
+- 修正：次章開始状態は禁止範囲ではなく境目として示す（「この状態がこの章の到達点です。ここへ至る出来事はこの章で書き、この状態より先の出来事は書かないでください」）。次章の概要は従来どおり禁止範囲のまま
+- Claude が実装し、Muse が精読＋テストで検証。常設委任により版上げ・リリースは Muse が実施
+- テストは 452 件全緑（tests/test_forbidden_scope.py を追加）
