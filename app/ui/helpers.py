@@ -5,15 +5,14 @@ ui.layout のみに依存する。
 """
 import json
 import time
-import time as _time
 from datetime import datetime, timedelta, timezone
 
 import db
 import llm
 import pipeline
 from jobs_meta import CHAPTER_JOB_LABELS, JOB_LABELS
-from ui.layout import (_ch_status_html, _loaded_model_html, _phase_text, model_caption_html,
-                       _short_title, esc, fmt_dur)
+from ui.layout import (_phase_text, model_caption_html,
+                       esc, fmt_dur)
 
 
 STAGE_LABEL = {

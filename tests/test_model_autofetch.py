@@ -202,7 +202,6 @@ def test_compat_has_no_billing_guard():
 
 
 def test_compat_send_skips_billing_guard(monkeypatch):
-    import llm
     db.set_setting("prov:compat:usage_calls", "0")
     providers.count_send("compat", providers.is_billable("compat", "x"))
     assert providers.billing_usage("compat") == (0, 0)

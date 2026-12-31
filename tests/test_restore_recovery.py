@@ -172,7 +172,7 @@ def test_key_carried_when_url_is_the_same():
 
 def test_reset_stuck_chapters_uses_artifacts():
     w = dict(make_work())
-    c1 = dict(make_chapter(w, 1, status="generating"))
+    make_chapter(w, 1, status="generating")
     c2 = dict(make_chapter(w, 2, status="generating"))
     c3 = dict(make_chapter(w, 3, status="revising"))
     pipeline.save_artifact(w, c2, "draft", "ch002.txt", "下書き")
