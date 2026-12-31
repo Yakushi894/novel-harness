@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -447,6 +448,7 @@ def _move_reserved_sources(work):
     """予約名のまま登録済みの素材を改名し、解析結果などに上書きされないようにする（#78）。
 
     並び順（行の ID）は本文の連結順なので変えず、ファイル名とパスだけを変える。
+    「複製→行の更新→元を削除」の順で行い、途中で落ちても行の指す素材が必ず残る。
     """
     for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='source'", (work["id"],)):
         folder, name = os.path.split(a["path"])
@@ -454,11 +456,28 @@ def _move_reserved_sources(work):
             continue
         new = os.path.join(folder, safe_source_name(name))
         n = 2
-        while os.path.exists(new):
+        while os.path.exists(new) or db.one("SELECT id FROM artifacts WHERE path=?", (new,)):
             new = os.path.join(folder, safe_source_name(f"source{n}_{name}"))
             n += 1
-        os.rename(a["path"], new)
-        db.run("UPDATE artifacts SET path=? WHERE id=?", (new, a["id"]))
+        try:
+            shutil.copy2(a["path"], new)
+            db.run("UPDATE artifacts SET path=? WHERE id=?", (new, a["id"]))
+        except Exception:
+            remove_work_file(new)  # 書きかけの複製を残さない（元の素材と行はそのまま）
+            raise
+        remove_work_file(a["path"])
+
+
+def migrate_reserved_sources():
+    """全作品の予約名の素材を改名する（#78）。起動時と復元後に冪等に実行する。
+
+    失敗した作品があっても起動・復元は止めない（素材は元のまま残り、次の機会に再試行する）。
+    """
+    for w in db.q("SELECT DISTINCT work_id AS id FROM artifacts WHERE kind='source'"):
+        try:
+            _move_reserved_sources(w)
+        except Exception:
+            traceback.print_exc()
 
 
 def safe_source_name(filename) -> str:
@@ -2503,6 +2522,7 @@ def do_search_term(job, work):
             max_tokens=max_tokens("max_tokens_design", "MAX_TOKENS_DESIGN", 8192),
             temperature=temperature(), phase="用語の意味を検索中")
         fname = "character_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+        _move_reserved_sources(work)  # 起動時の改名に失敗していても、素材に上書きしない（#78）
         save_artifact(work, None, "character", fname, profile)
         notify(f"【小説ハーネス】「{work['title']}」のキャラクター概要（{term}）を作成しました。")
     else:
