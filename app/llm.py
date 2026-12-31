@@ -964,8 +964,9 @@ EFFORT_STEPS = {
 }
 EFFORT_VALUES = ("low", "medium", "high")
 # phase の表示用ラベル → 工程。上から順に見て、最初に含まれる語で決める
-_EFFORT_WORDS = (("用語", "term"), ("2次修正", "revise"), ("状態", "state"), ("要約", "state"),
-                 ("本文", "body"), ("指示書", "design"), ("解析", "design"),
+# （初期状態の抽出は文書解析の一部なので、状態より先に見る）
+_EFFORT_WORDS = (("用語", "term"), ("2次修正", "revise"), ("初期状態", "design"),
+                 ("状態", "state"), ("要約", "state"), ("本文", "body"), ("指示書", "design"), ("解析", "design"),
                  ("最終チェック", "design"), ("概要", "outline"), ("計画", "outline"))
 
 

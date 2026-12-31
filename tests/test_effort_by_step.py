@@ -46,6 +46,7 @@ def sent(monkeypatch):
     ("第3章 2次修正中", "revise"),
     ("第3章 生成指示書を作成中", "design"),
     ("文書を解析中", "design"),
+    ("初期状態（状態チェーン）を抽出中", "design"),
     ("最終チェック中", "design"),
     ("章概要を作成中（再試行1）", "outline"),
     ("第3章 修正概要を作成中", "outline"),
@@ -61,7 +62,10 @@ def test_every_phase_label_in_pipeline_has_a_step():
     """工程のラベルが増えたり変わったりしたとき、設定が黙って効かなくなるのを防ぐ。"""
     src = (pathlib.Path(llm.__file__).parent / "pipeline.py").read_text(encoding="utf-8")
     labels = re.findall(r'phase=f?"([^"]+)"', src)
+    # _make_rev_outline のように、位置引数で渡すラベルも拾う
+    labels += re.findall(r'f?"(第\{ch\[\'number\'\]\}章 [^"]*中)"', src)
     assert len(labels) >= 15
+    assert any("修正概要" in x for x in labels)
     assert [x for x in labels if llm.effort_step(x) is None] == []
 
 
