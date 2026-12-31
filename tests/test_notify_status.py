@@ -14,8 +14,18 @@ def _restore_webhook_setting():
 
 
 class _Resp:
-    def __init__(self, status_code):
+    def __init__(self, status_code, body=None):
         self.status_code = status_code
+        self._body = body
+
+    @property
+    def is_success(self):
+        return 200 <= self.status_code < 300
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("not json")
+        return self._body
 
 
 def _setup(monkeypatch, status_code):
@@ -53,3 +63,29 @@ def test_exception_is_still_logged_as_error(monkeypatch, capsys):
 
 
 
+
+
+def test_redirect_status_is_not_success(monkeypatch, capsys):
+    _setup(monkeypatch, 302)
+    notify.notify("テスト通知")
+    out = capsys.readouterr().out
+    assert "[notify:error] HTTP 302" in out
+
+
+def test_http_200_with_success_false_is_failure(monkeypatch, capsys):
+    db.set_setting("chat_webhook_url", "http://chat.example.invalid/webhook?token=SECRET")
+    monkeypatch.setattr(notify.httpx, "post", lambda *a, **k: _Resp(200, {"success": False}))
+    notify.notify("テスト通知")
+    out = capsys.readouterr().out
+    assert "[notify:error]" in out and "success: false" in out
+    assert "[notify] テスト通知" not in out
+    assert "SECRET" not in out
+
+
+def test_http_200_with_success_true_is_success(monkeypatch, capsys):
+    db.set_setting("chat_webhook_url", "http://chat.example.invalid/webhook")
+    monkeypatch.setattr(notify.httpx, "post", lambda *a, **k: _Resp(200, {"success": True}))
+    notify.notify("テスト通知")
+    out = capsys.readouterr().out
+    assert "[notify] テスト通知" in out
+    assert "[notify:error]" not in out
