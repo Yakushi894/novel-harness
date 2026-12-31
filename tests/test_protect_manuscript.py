@@ -120,3 +120,78 @@ def test_regen_refuses_chapter0(handler):
         handler(_job(w, chapter_id=c0["id"]), w)
     assert _text(w, c0, "final") == MANUSCRIPT
     assert _status(c0) == "generated"
+
+
+# --- 途中で失敗した章を生成済みにしない ---
+
+def _fail_second_continue(phase, phases):
+    if "書き足し" in phase:
+        if sum("書き足し" in p for p in phases) > 1:
+            raise RuntimeError("切断")
+        return "あ" * 600
+    if "本文を生成中" in phase:
+        return "い" * 3000
+    return None
+
+
+def _fail_summary(phase, _phases):
+    if "要約" in phase:
+        raise RuntimeError("切断")
+    return None
+
+
+@pytest.mark.parametrize("thread", [False, True])
+@pytest.mark.parametrize("fail,min_chars", [(_fail_second_continue, 5000), (_fail_summary, 0)])
+def test_interrupted_chapter_is_regenerated(monkeypatch, thread, fail, min_chars):
+    w = _work(1, min_chars=min_chars, mode="thread" if thread else "switch")
+    c = make_chapter(w, 1, status="outlined")
+    run = pipeline.do_generate_thread if thread else pipeline.do_generate_chapters
+    with monkeypatch.context() as m:
+        _patch_chat(m, fail)
+        with pytest.raises(RuntimeError, match="切断"):
+            run(_job(w), w)
+    pipeline._reset_after_job(w)
+    assert _text(w, c, "draft")  # 下書きは残す
+    assert _status(c) == "outlined"
+    # 再実行で最後まで作られ、印も残らない
+    with monkeypatch.context() as m:
+        _patch_chat(m, lambda p, ps: "う" * 6000 if "本文を生成中" in p else None)
+        run(_job(w), w)
+    assert _status(c) == "generated"
+    assert _text(w, c, "summary")
+    assert not pipeline.body_incomplete(c["id"])
+
+
+@pytest.mark.parametrize("exc", [RuntimeError, llm.JobCancelledError])
+def test_interrupted_regen_with_partial_draft(monkeypatch, exc):
+    w = _work(1, min_chars=5000)
+    c = make_chapter(w, 1, status="generated")
+    pipeline.save_artifact(w, c, "draft", "ch001.txt", "元" * 6000)
+
+    def fail(phase, phases):
+        try:
+            return _fail_second_continue(phase, phases)
+        except RuntimeError:
+            raise exc("中断")
+
+    _patch_chat(monkeypatch, fail)
+    with pytest.raises(exc):
+        pipeline.do_regen_chapter(_job(w, chapter_id=c["id"]), w)
+    pipeline._reset_after_job(w)
+    assert _status(c) == "outlined"
+
+
+def test_failed_regen_before_any_save_keeps_generated(monkeypatch):
+    w = _work(1)
+    c = make_chapter(w, 1, status="generated")
+    pipeline.save_artifact(w, c, "draft", "ch001.txt", "元の本文")
+
+    def fail(_p, _ps):
+        raise RuntimeError("切断")
+
+    _patch_chat(monkeypatch, fail)
+    with pytest.raises(RuntimeError):
+        pipeline.do_regen_chapter(_job(w, chapter_id=c["id"]), w)
+    pipeline._reset_after_job(w)
+    assert _status(c) == "generated"
+    assert _text(w, c, "draft") == "元の本文"

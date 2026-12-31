@@ -750,6 +750,25 @@ def set_stage(work_id, stage):
 
 def set_chapter_status(chapter_id, status):
     db.run("UPDATE chapters SET status=? WHERE id=?", (status, chapter_id))
+    if status not in ("generating", "revising"):
+        mark_body_incomplete(chapter_id, False)  # 状態が確定したら印は不要
+
+
+def mark_body_incomplete(chapter_id, incomplete=True):
+    """本文が未完成（生成の途中）の印を付ける・外す。
+
+    下書きは書き足しの途中や状態・要約の作成前にも保存されるため、下書きの有無だけ
+    では完成したか判断できない。失敗・再起動の後に reset_stuck_chapters がこの印を見る。
+    """
+    key = f"body_incomplete:{chapter_id}"
+    if incomplete:
+        db.set_setting(key, "1")
+    else:
+        db.run("DELETE FROM settings WHERE key=?", (key,))
+
+
+def body_incomplete(chapter_id):
+    return db.get_setting(f"body_incomplete:{chapter_id}", "") == "1"
 
 
 def work_min_chars(work):
@@ -820,6 +839,7 @@ def ensure_min_chars(job, work, ch, body, progress=None):
         extra = (extra or "").strip()
         if extra:
             body = body.rstrip() + "\n" + extra
+            mark_body_incomplete(ch["id"])  # 途中保存。この後に落ちても完成扱いにしない
             save_artifact(work, ch, "draft", f"ch{ch['number']:03d}.txt", body)
         if len(extra) < 300:
             stalls += 1
@@ -1618,6 +1638,7 @@ def _body_pass(job, work, chapters, thread=False):
         if ch["status"] == "generated":
             continue
         set_chapter_status(ch["id"], "generating")
+        mark_body_incomplete(ch["id"])  # 状態・要約まで終わるまでは未完成
         pw = progress_writer(work, ch, label)
         try:
             if thread:
@@ -1958,6 +1979,7 @@ def do_generate_thread(job, work):
             return
         if ch["status"] != "generated":
             set_chapter_status(ch["id"], "generating")
+            mark_body_incomplete(ch["id"])  # 状態・要約まで終わるまでは未完成
             pw = progress_writer(work, ch, "生成")
             try:
                 instruction = design_prompt(work, ch, work["request"], use_tail=False) + plan_instruction(work, ch)
@@ -2367,6 +2389,15 @@ def do_search_term(job, work):
         notify(f"【小説ハーネス】「{work['title']}」の用語メモ（{term}）を作成しました。")
 
 
+def _restore_status(work, ch, prev_status):
+    """再生成が中断した章の状態を戻す。書き足しの途中保存で下書きが欠けていたり、
+    final を消した後だったりするので、元が本文ありの状態なら成果物から決め直す。"""
+    if prev_status in ("generated", "final"):
+        reset_stuck_chapters(work["id"])
+    else:
+        set_chapter_status(ch["id"], prev_status)
+
+
 def do_regen_chapter(job, work):
     """章ページの「修正要綱」からの再生成：要綱を生成指示に含めて、その章だけを作り直す。
 
@@ -2431,6 +2462,7 @@ def do_regen_chapter(job, work):
         body = ensure_min_chars(job, work, ch, body, progress=pw)
         save_artifact(work, ch, "draft", f"ch{ch['number']:03d}.txt", body)
         bump_body_version(ch["id"], "draft")
+        mark_body_incomplete(ch["id"], False)
         clear_partial(work, ch)
         for kind in ("revised", "final"):
             for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND chapter_id=? AND kind=?",
@@ -2454,11 +2486,11 @@ def do_regen_chapter(job, work):
     except llm.LoopDetectedError as e:
         save_loop_log(work, ch, "章の再生成", e)
         clear_partial(work, ch)
-        set_chapter_status(ch["id"], prev_status)
+        _restore_status(work, ch, prev_status)
         raise
     except llm.JobCancelledError:
         clear_partial(work, ch)
-        set_chapter_status(ch["id"], prev_status)
+        _restore_status(work, ch, prev_status)
         raise
     except Exception:
         clear_partial(work, ch)
@@ -2932,6 +2964,8 @@ def reset_stuck_chapters(work_id=None, skip_active=False):
     """生成中・修正中のまま残った章を、成果物の有無に応じた状態へ戻す（#55）。
 
     final があれば final、下書きがあれば generated、どちらも無ければ outlined。
+    ただし本文が未完成の印（mark_body_incomplete）が付いた章は、下書きがあっても
+    outlined に戻す（短い章や、終了状態・要約の無い章を生成済みにしない）。
     起動時の回復（recover_stale_jobs）と、ワーカーでジョブが失敗・停止した直後に使う。
     工程ごとの except に頼らず、ここで一括して戻す（本文生成・範囲生成・単章生成・
     スレッドモード・2次修正のどれで落ちても効く。今後工程が増えても漏れない）。
@@ -2952,7 +2986,8 @@ def reset_stuck_chapters(work_id=None, skip_active=False):
                            (ch["work_id"], ch["id"]))
         has_draft = db.one("SELECT id FROM artifacts WHERE work_id=? AND chapter_id=? AND kind='draft' LIMIT 1",
                            (ch["work_id"], ch["id"]))
-        set_chapter_status(ch["id"], "final" if has_final else ("generated" if has_draft else "outlined"))
+        complete = has_draft and not body_incomplete(ch["id"])
+        set_chapter_status(ch["id"], "final" if has_final else ("generated" if complete else "outlined"))
 
 
 def _reset_after_job(work):
