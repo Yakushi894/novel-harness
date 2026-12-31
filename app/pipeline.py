@@ -3200,6 +3200,13 @@ def worker_loop():
                                      _on_fallback(w, jid, event, frm, to, detail, phase))(work, job["id"]))
             llm._PHASE_WID.set(job["work_id"])
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
+            if job["kind"] == "search_term":
+                # 用語検索とキャラクター検索で同じ種別を使う（#123 の履歴表示と同じ分け方）
+                try:
+                    _mode = json.loads(job.get("payload") or "{}").get("mode")
+                except (ValueError, AttributeError):
+                    _mode = None
+                label = "キャラクター検索" if _mode == "character" else "用語検索"
             if work:
                 add_notice(work, f"「{label}」を開始しました。生成中です"
                                  f"（キューの残り：{_queue_left(work['id'])}件）")
