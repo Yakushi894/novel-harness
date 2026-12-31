@@ -1089,6 +1089,7 @@ async def restore_upload(file: UploadFile = File(...)):
             if pre_state is not None:
                 provider_reset = _restore_provider_choice(pre_state)
             pipeline.migrate_artifact_rows()  # 復元した DB の旧行も整理（#7・冪等）
+            pipeline.migrate_reserved_sources()  # 復元した素材も改名（#78・冪等）
             # 復元した DB のパスを数えて知らせる（#26）。自動では消さない。
             # 範囲外の成果物は読み取り・削除の関所（read_text / remove_work_file）で無視される
             bad_art, bad_slug = pipeline.audit_paths()
