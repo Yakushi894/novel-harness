@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import db
 import llm
 import pipeline
-from jobs_meta import CHAPTER_JOB_LABELS, JOB_LABELS
+from jobs_meta import ALL_JOB_LABELS, CHAPTER_JOB_LABELS
 from ui.layout import (_ch_status_html, _loaded_model_html, _phase_text, model_caption_html,
                        _short_title, esc, fmt_dur)
 
@@ -208,6 +208,17 @@ def _job_payload(j) -> dict:
         return {}
 
 
+def _job_label(j) -> str:
+    """ジョブ履歴・現在の作業に出す工程名。
+
+    履歴専用の種別（regen_state）も日本語で出す。search_term は用語検索と
+    キャラクター検索の両方に使われるので、payload の mode で表示名を分ける。
+    """
+    if j["kind"] == "search_term":
+        return "キャラクター検索" if _job_payload(j).get("mode") == "character" else "用語検索"
+    return ALL_JOB_LABELS.get(j["kind"], j["kind"])
+
+
 def _job_scope(j, by_id) -> str:
     """ジョブの対象範囲の説明（第○章／第○〜○章／第○章以降／全章）。履歴表示用。"""
     payload = _job_payload(j)
@@ -258,7 +269,7 @@ def _jobs_html(w, jobs) -> str:
             dur = ""
         scope = _job_scope(j, by_id)
         rows += (
-            f"<div>#{j['id']} {esc(JOB_LABELS.get(j['kind'], j['kind']))}"
+            f"<div>#{j['id']} {esc(_job_label(j))}"
             f"{('（' + scope + '）') if scope else ''} ― {status_html(j['status'])} {dur} {esc(j['error'])}"
             + (f" <form method='post' action='/jobs/{j['id']}/cancel' style='display:inline'><button>取消</button></form>"
                if j["status"] in ("queued", "running") else "") + "</div>"
@@ -361,7 +372,7 @@ def _current_work_html(w) -> str:
     active = next((j for j in jobs if j["status"] in ("queued", "running")), None)
     j = active or jobs[0]
     ch = job_chapter(j)
-    label = JOB_LABELS.get(j["kind"], j["kind"])
+    label = _job_label(j)
     if j["kind"] == "range_generate":
         scope = _job_scope(j, {c["id"]: c for c in chapters})
         if scope:
