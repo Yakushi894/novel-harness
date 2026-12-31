@@ -303,12 +303,28 @@ def loop_retry_max():
     return _retry_int("loop_retry_max", 1)
 
 
-def _loop_retry_limit():
-    """実際に使うループ作り直し回数。課金モデルでは通信断リトライと同様に最大1回。"""
+def _resolved_send_model(model):
+    """chat() が実際に送るモデル。auto なら current_model()、外部ならフォールバック後。"""
+    if model in (None, "", "auto"):
+        model = current_model()
+    try:
+        if providers.is_external(providers.active_provider_id()):
+            return _effective(model)
+    except Exception:
+        pass
+    return model
+
+
+def _loop_retry_limit(model=None):
+    """実際に使うループ作り直し回数。課金モデルでは通信断リトライと同様に最大1回。
+
+    判定は current_model() ではなく、この呼び出しで送るモデルに合わせる。
+    """
     n = loop_retry_max()
     try:
         pid = providers.active_provider_id()
-        if providers.is_external(pid) and providers.is_billable(pid, current_model()):
+        send_model = _resolved_send_model(model)
+        if providers.is_external(pid) and providers.is_billable(pid, send_model):
             return min(n, 1)
     except Exception:
         pass
@@ -559,8 +575,8 @@ def _call_log_finish(rec, model, ok, error=None):
         if error:
             row["error"] = error
         loop_err = rec.get("loop_err")
-        if (not ok) and isinstance(loop_err, LoopDetectedError):
-            # ループ失敗時だけ、検出箇所と文字数を残す（#144）。既存フィールドは変えない
+        # 最終的な失敗理由がループのときだけ書く。作り直し後の停止・通信断・課金上限では付けない
+        if error == "LoopDetectedError" and isinstance(loop_err, LoopDetectedError):
             row["loop_where"] = loop_err.where
             row["loop_rule"] = loop_err.rule
             row["content_chars"] = len(loop_err.content_text or "")
@@ -1544,32 +1560,36 @@ def _note_loop_failure(err):
         rec["loop_err"] = err
 
 
-def _with_loop_retry(call, phase=None):
+def _clear_loop_failure():
+    rec = _CALL_REC.get()
+    if rec is not None:
+        rec["loop_err"] = None
+
+
+def _with_loop_retry(call, phase=None, model=None):
     """ループ検出時に同じ入力で作り直す（#144）。通信断リトライとは別枠。
 
     待ち時間は入れない。JobCancelledError は作り直さず直ちに伝える。
     回数を使い切ったら最後の LoopDetectedError をそのまま投げ、pipeline の
     save_loop_log など既存の後始末が最終失敗の内容で動くようにする。
+    作り直しの各試行の前に loop_err を消し、最終失敗がループ以外なら
+    計測ログにループ項目を残さない。
     """
-    max_retries = _loop_retry_limit()
+    max_retries = _loop_retry_limit(model)
     attempt = 0
     while True:
+        _clear_loop_failure()
         try:
-            out = call()
-            rec = _CALL_REC.get()
-            if rec is not None:
-                rec["loop_err"] = None  # 作り直しで回復したら失敗情報は残さない
-            return out
+            return call()
         except JobCancelledError:
+            _clear_loop_failure()
             raise
         except LoopDetectedError as e:
             _note_loop_failure(e)
             if attempt >= max_retries:
                 raise
             if _cancel_requested():
-                rec = _CALL_REC.get()
-                if rec is not None:
-                    rec["loop_err"] = None  # 停止はループ失敗として記録しない
+                _clear_loop_failure()  # 停止はループ失敗として記録しない
                 raise JobCancelledError("ユーザーにより停止されました")
             attempt += 1
             rec = _CALL_REC.get()
@@ -1599,7 +1619,7 @@ def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0
         return _with_loop_retry(
             lambda: _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
                                progress=progress, window=window, body=body, phase=phase),
-            phase=phase)
+            phase=phase, model=model)
 
     if rec is None:
         return _run()

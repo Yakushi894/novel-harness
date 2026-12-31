@@ -161,6 +161,57 @@ def test_loop_retry_max_zero_disables(monkeypatch):
     assert calls["stream"] == 1
 
 
+def test_loop_retry_notice_text():
+    import pipeline
+    assert pipeline._loop_retry_notice_text(1, 1, "第1章 本文を生成中") == (
+        "第1章 本文を生成中：ループを検出したため作り直し中（1/1）")
+    assert "ループを検出したため作り直し中（1/1）" in pipeline._loop_retry_notice_text(1, 1, None)
+
+
+def test_loop_then_other_failure_omits_loop_fields(log_path, monkeypatch):
+    """1回目ループ → 2回目が別理由で失敗したとき、jsonl にループ項目を残さない。"""
+    calls = {"stream": 0}
+
+    def stream(payload, model, max_tokens, timeout_s, progress=None):
+        calls["stream"] += 1
+        if calls["stream"] == 1:
+            raise _loop_err()
+        raise RuntimeError("作り直し中に失敗")
+
+    monkeypatch.setattr(llm, "loop_retry_max", lambda: 1)
+    monkeypatch.setattr(llm, "_chat_streaming", stream)
+    with pytest.raises(RuntimeError):
+        llm.chat("m", "sys", "user")
+    r = _rows(log_path)[0]
+    assert r["ok"] is False
+    assert r["error"] == "RuntimeError"
+    assert r["loop_retries"] == 1
+    assert "loop_where" not in r
+    assert "loop_rule" not in r
+    assert "content_chars" not in r
+    assert "thinking_chars" not in r
+
+
+def test_loop_then_cancel_omits_loop_fields(log_path, monkeypatch):
+    """1回目ループ → 2回目の生成中に停止したとき、ループ失敗として記録しない。"""
+    calls = {"stream": 0}
+
+    def stream(payload, model, max_tokens, timeout_s, progress=None):
+        calls["stream"] += 1
+        if calls["stream"] == 1:
+            raise _loop_err()
+        raise llm.JobCancelledError("ユーザーにより停止されました")
+
+    monkeypatch.setattr(llm, "loop_retry_max", lambda: 1)
+    monkeypatch.setattr(llm, "_chat_streaming", stream)
+    with pytest.raises(llm.JobCancelledError):
+        llm.chat("m", "sys", "user")
+    r = _rows(log_path)[0]
+    assert r["error"] == "JobCancelledError"
+    assert r["loop_retries"] == 1
+    assert "loop_where" not in r
+
+
 def test_job_cancelled_during_loop_retry_stops_immediately(monkeypatch):
     calls = {"stream": 0}
 

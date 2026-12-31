@@ -157,7 +157,7 @@ def test_paid_model_loop_retry_is_at_most_once(monkeypatch):
     loop = FakeResp(200, _sse({"choices": [{"delta": {"content": sent * 20}}]}))
     calls = _install(monkeypatch, [loop, loop, _ok("三")])
     with pytest.raises(llm.LoopDetectedError):
-        llm.chat("auto", "s", "u")
+        llm.chat(PAID, "s", "u")  # 明示モデルでも送信モデルで課金判定する
     assert len(calls) == 2  # 設定の5回より優先して最大1回
     assert _usage()[0] == 2  # 作り直しも送信回数に数える
     db.run("DELETE FROM settings WHERE key='loop_retry_max'")
