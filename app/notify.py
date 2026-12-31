@@ -30,9 +30,14 @@ def notify(text: str) -> None:
         print(f"[notify:disabled] {text}", flush=True)
         return
     try:
-        httpx.post(webhook, data={"payload": '{"text": ' + _json_str(text) + "}"},
-                   timeout=15)
-        print(f"[notify] {text}", flush=True)
+        r = httpx.post(webhook, data={"payload": '{"text": ' + _json_str(text) + "}"},
+                       timeout=15)
+        if r.status_code >= 400:
+            # Synology Chat がエラーを返しても例外にはならないため、状態コードで失敗を判定する。
+            # URL（トークン入り）はログに出さない
+            print(f"[notify:error] HTTP {r.status_code} / {text}", flush=True)
+        else:
+            print(f"[notify] {text}", flush=True)
     except Exception as e:  # 通知失敗で工程を止めない
         print(f"[notify:error] {e} / {text}", flush=True)
 
