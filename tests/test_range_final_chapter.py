@@ -80,6 +80,26 @@ def test_final_note_uses_planned_count_when_later_chapters_missing():
     assert pipeline._last_chapter_number(work, chapters) == 10
 
 
+def test_incomplete_outline_does_not_mark_last_existing_as_finale():
+    """予定10章で第1〜8章しか無いとき、第8章は最終章にしない。"""
+    work = make_work(num_chapters=10)
+    chapters = [make_chapter(work, n, title=f"第{n}章", outline=f"概要{n}")
+                for n in range(1, 9)]
+    assert pipeline._last_chapter_number(work, chapters) == 10
+    assert FINAL_NOTE not in pipeline._final_note(work, chapters[-1], chapters)
+    assert NOT_FINAL_NOTE in pipeline._final_note(work, chapters[-1], chapters)
+
+
+def test_chapter_beyond_planned_count_is_finale():
+    """予定10章でも第11章があれば、最終章は第11章。"""
+    work = make_work(num_chapters=10)
+    chapters = [make_chapter(work, n, title=f"第{n}章", outline=f"概要{n}")
+                for n in range(1, 12)]
+    assert pipeline._last_chapter_number(work, chapters) == 11
+    assert FINAL_NOTE not in pipeline._final_note(work, chapters[9], chapters)
+    assert FINAL_NOTE in pipeline._final_note(work, chapters[-1], chapters)
+
+
 def test_final_note_single_mode_uses_existing_max():
     work = make_work(num_chapters=10)
     db.run("UPDATE works SET mode=?, num_chapters=? WHERE id=?",

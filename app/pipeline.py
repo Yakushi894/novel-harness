@@ -1291,6 +1291,9 @@ def _last_chapter_number(work, chapters):
     範囲生成では範囲より後の章がまだ無いので、今ある章の最大番号だけだと
     範囲の最後が最終章になる。予定章数（works.num_chapters）と今ある章の
     最大番号の大きい方を使う。単章モードは1章完結なので、今ある章の最大番号。
+    一括概要で予定章が欠けた場合も、予定の最終章が無い限りどの章も最終章に
+    しない（作品はまだ完結していない）。予定を超える章がある場合は、今ある
+    章の最大番号を最終章とする。
     """
     existing = max(c["number"] for c in chapters)
     if (work.get("mode") or "switch") == "single":
