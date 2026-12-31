@@ -3184,6 +3184,7 @@ def worker_loop():
             # フォールバックを戻す（前のジョブのフォールバックを持ち越さない）
             providers.pin_for_job()
             llm.begin_job()
+            llm.set_call_log_job(job["work_id"], job["id"])
             llm.USAGE_SINK.set(_usage_sink_for(job["id"]))
             llm.CANCEL_CHECK.set((lambda jid: lambda: _cancelled({"id": jid}))(job["id"]))
             if work:
@@ -3258,6 +3259,7 @@ def worker_loop():
                 llm.end_job()
                 providers.unpin()
                 llm._PHASE_WID.set(None)
+                llm.set_call_log_job(None, None)
                 if work:
                     for key in (f"live:phase:{work['id']}", f"live:phase_state:{work['id']}",
                                 f"live:phase_at:{work['id']}"):
