@@ -41,3 +41,13 @@ def make_chapter(work, number, title="", outline="", status="outlined"):
         "INSERT INTO chapters(work_id, number, title, outline, status) VALUES(?,?,?,?,?)",
         (work["id"], number, title, outline, status))
     return db.one("SELECT * FROM chapters WHERE id=?", (cid,))
+
+
+def pytest_collection_modifyitems(items):
+    """test_smoke.py を必ず最後に実行する。
+
+    スモークテストは実アプリを起動し、ワーカーのスレッドは終了まで動き続ける。
+    後ろに別のテストがあると、残っている待機中のジョブをワーカーが同時に処理し、
+    通知やログが混ざって失敗することがある。ファイル名の順には頼らない。
+    """
+    items.sort(key=lambda it: it.path.name == "test_smoke.py")

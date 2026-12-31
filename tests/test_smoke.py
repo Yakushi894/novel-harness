@@ -1,7 +1,7 @@
 """スモークテスト：実アプリを通しで起動し、作品作成→概要ジョブ→画面表示まで。
 
-TestClient の起動でワーカーも立ち上がるため、このファイルが最後に
-実行されるよう名前を後にしている（他の単体テストはワーカー不在前提）。
+TestClient の起動でワーカーも立ち上がるため、このファイルは最後に実行する
+（他の単体テストはワーカー不在前提。順番は conftest.py で固定している）。
 """
 import time
 
@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 
 def test_smoke_flow():
+    # 他のテストが残した待機中のジョブを、ここで起動するワーカーに処理させない
+    db.run("DELETE FROM jobs WHERE status='queued'")
     with TestClient(main.app) as client:
         r = client.get("/")
         assert r.status_code == 200
