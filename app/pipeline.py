@@ -1513,8 +1513,12 @@ def do_final_check(job, work):
                        "ORDER BY id DESC LIMIT 1", (work["id"],))
     state_text = read_text(state_art["path"]) if state_art else ""
     names |= set(re.findall(r"【([^】]{1,20})】", state_text))
+    # 用語DBは全作品共通。この作品の用語メモがある語だけを登場チェックする（#83）
+    gloss_rows = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='glossary'",
+                      (work["id"],))
     for g in db.q("SELECT term FROM glossary"):
-        names.add(g["term"])
+        if glossary_artifacts_for(g["term"], gloss_rows):
+            names.add(g["term"])
     if names:
         all_text = "\n".join(t for _c, t, _k in bodies.values())
         missing = [nm for nm in sorted(names) if all_text.count(nm) == 0]
