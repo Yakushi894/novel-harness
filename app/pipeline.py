@@ -1470,9 +1470,9 @@ def do_final_check(job, work):
         lines.append("・目立つ繰り返しはありませんでした。")
     # 登場チェック：状態シートの見出し名と用語DBの語が本文に出ているか＋表記ゆれ候補
     names = set()
-    state_art = db.one("SELECT * FROM artifacts WHERE work_id=? AND kind='state' "
-                       "ORDER BY id DESC LIMIT 1", (work["id"],))
-    state_text = read_text(state_art["path"]) if state_art else ""
+    # 章番号順で、状態を持つ最後の章の終了状態を使う（#81）。
+    # 成果物 id の新しさで選ぶと、途中の章を再生成したときにその章の状態が渡る。
+    state_text = current_state(work)
     names |= set(re.findall(r"【([^】]{1,20})】", state_text))
     for g in db.q("SELECT term FROM glossary"):
         names.add(g["term"])
