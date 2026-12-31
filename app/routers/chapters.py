@@ -362,11 +362,49 @@ def chapter_outline_regen(chapter_id: int):
     return RedirectResponse(f"/chapters/{chapter_id}", status_code=303)
 
 
+def _norm_newlines(text):
+    """textarea が送る \\r\\n を、DB 側の \\n に揃える。"""
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _chapter_has_body(ch):
+    """本文（1次出力または2次修正）がある章か。状態と成果物の両方を見る。
+
+    generating／revising も本文あり扱いにする。実行中に outlined へ戻すと、
+    ジョブ完了前に「1次出力」の対象へ入り、状態表示も崩れるため。
+    """
+    if ch["status"] in ("generating", "generated", "revising", "final"):
+        return True
+    return bool(pipeline.latest_artifact(ch["work_id"], ch["id"], "final")
+                or pipeline.latest_artifact(ch["work_id"], ch["id"], "draft"))
+
+
 @router.post("/chapters/{chapter_id}")
 def chapter_save(chapter_id: int, title: str = Form(""), outline: str = Form("")):
-    db.run("UPDATE chapters SET title=?, outline=?, status='outlined' WHERE id=?",
-           (title, outline, chapter_id))
-    row = db.one("SELECT work_id FROM chapters WHERE id=?", (chapter_id,))
-    if row:
-        pipeline.set_stage(row["work_id"], "outline_review")
-    return RedirectResponse(f"/works/{row['work_id']}" if row else "/", status_code=303)
+    """章の題名・概要を保存する。
+
+    題名だけの変更では章の状態を変えない。概要を変えたとき、本文が無い章は
+    従来どおり outlined に戻す。本文がある章は状態を保ち、本文は自動では
+    作り直さず、再生成を案内する（#79）。
+    """
+    ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
+    if not ch:
+        return RedirectResponse("/", status_code=303)
+    outline = _norm_newlines(outline)
+    outline_changed = outline != _norm_newlines(ch["outline"])
+    has_body = _chapter_has_body(ch)
+    if has_body:
+        db.run("UPDATE chapters SET title=?, outline=? WHERE id=?",
+               (title, outline, chapter_id))
+        if outline_changed:
+            w = db.one("SELECT * FROM works WHERE id=?", (ch["work_id"],))
+            if w:
+                pipeline.add_notice(
+                    w,
+                    f"第{ch['number']}章の概要を保存しました。"
+                    "本文に反映するには本文の再生成を実行してください")
+    else:
+        db.run("UPDATE chapters SET title=?, outline=?, status='outlined' WHERE id=?",
+               (title, outline, chapter_id))
+        pipeline.set_stage(ch["work_id"], "outline_review")
+    return RedirectResponse(f"/works/{ch['work_id']}", status_code=303)
