@@ -206,7 +206,7 @@ def sidebar(current_id=None, chapters=None) -> str:
                     f"<div class='ch-item'><a href='/chapters/{c['id']}' title='{esc(c['title'])}'>第{c['number']}章 {esc(_short_title(c['title']))}"
                     f"{_ch_status_html(c['status'])}</a>"
                     f"<form method='post' action='/chapters/{c['id']}/delete' "
-                    "onsubmit=\"return confirm('この章を削除しますか？（本文・概要も消えます）')\" style='margin:0'>"
+                    "onsubmit=\"return confirm('この章を削除しますか？（本文・概要も消えます。実行中・待機中のジョブがある場合は削除できません）')\" style='margin:0'>"
                     "<button class='ch-del' title='この章を削除'>✕</button></form></div>")
     return (
         "<div class='sidebar'>"
