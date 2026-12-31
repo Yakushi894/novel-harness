@@ -331,6 +331,14 @@ def _wait_before_retry(wait_s):
 # 10MiB を超える前に切り替え、現在のファイルと .1〜.3 の計4ファイルまで保持する。
 _CALL_LOG_LOCK = threading.Lock()
 _CALL_REC = contextvars.ContextVar("nh_call_rec", default=None)
+# 実行中のジョブの作品 ID とジョブ ID（#97 段階0）。ワーカーがジョブ開始時に設定し、
+# 終了時に None へ戻す。ジョブ以外からの呼び出し（画面からの確認など）は None のまま。
+_CALL_JOB = contextvars.ContextVar("nh_call_job", default=None)
+
+
+def set_call_log_job(work_id, job_id):
+    """以降の llm.chat の計測ログに残す作品 ID・ジョブ ID を設定する。"""
+    _CALL_JOB.set((work_id, job_id))
 
 
 def call_log_path():
@@ -483,8 +491,11 @@ def _call_log_finish(rec, model, ok, error=None):
             pid = "mock" if MOCK else providers.active_provider_id()
         except Exception:
             pid = None
+        job_ids = _CALL_JOB.get() or (None, None)
         row = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "work_id": job_ids[0],
+            "job_id": job_ids[1],
             "phase": rec["phase"],
             "provider": pid,
             "model": resp_model or model,
