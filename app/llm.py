@@ -585,7 +585,24 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
     timings = None
     finish_reason = None
     chunks = 0
+    done = False
     started = time.time()
+
+    def _report_partial():
+        # 失敗した試行の使用量も実消費として加算する（#6）。途中チャンクの usage は
+        # 成功経路の _report_usage まで到達しないため、受信済み分を報告する
+        partial = {"model": model,
+                   "choices": [{"message": {"content": "".join(content_parts),
+                                            "reasoning_content": "".join(think_parts)}}],
+                   "_stream": {"chunks": chunks, "seconds": time.time() - started}}
+        if usage:
+            partial["usage"] = usage
+        if timings:
+            partial["timings"] = timings
+        _report_usage(partial, max_tokens,
+                      req_chars=sum(len(m.get("content") or "")
+                                    for m in payload.get("messages", [])))
+
     try:
         # 接続タイムアウトだけ短く切る（#6：接続失敗を早く検知して再試行するため）
         with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
@@ -607,6 +624,7 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
+                        done = True
                         break
                     try:
                         chunk = json.loads(data)
@@ -616,6 +634,17 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                     if strict and chunk.get("error"):
                         # 受け付けた後の失敗をストリーム内で返す接続先がある（#47）
                         raise _external_error_from(200, chunk.get("error"))
+                    if chunk.get("error"):
+                        # ローカル（XeStrata）も、生成中にエンジンが落ちるとストリーム内で
+                        # error を返して正常に閉じる。途中までの本文を完成扱いにしない
+                        err = chunk["error"]
+                        kind = err.get("type") if isinstance(err, dict) else None
+                        detail = str((err.get("message") if isinstance(err, dict) else err) or "")[:200]
+                        msg = f"推論サーバーが生成中にエラーを返しました：{detail}"
+                        _report_partial()
+                        if kind in (None, "server_error"):
+                            raise _StreamInterrupted(msg, chars=content_len + think_len)
+                        raise RuntimeError(msg)  # 要求側の誤りなど、再試行しても直らないもの
                     if chunk.get("usage"):
                         usage = chunk["usage"]
                         if meter is not None:
@@ -673,26 +702,18 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
             raise RuntimeError(f"ストリーミング受信が中断しました：{e}")
         if chunks == 0 and not content_parts and not think_parts:
             raise _StreamUnsupported(str(e))
-        # 失敗した試行の使用量も実消費として加算してから投げる（#6）。
-        # 途中チャンクの usage は成功経路の _report_usage まで到達しないため、
-        # ここで受信済み分を報告する
-        partial = {"model": model,
-                   "choices": [{"message": {"content": "".join(content_parts),
-                                            "reasoning_content": "".join(think_parts)}}],
-                   "_stream": {"chunks": chunks, "seconds": time.time() - started}}
-        if usage:
-            partial["usage"] = usage
-        if timings:
-            partial["timings"] = timings
-        _report_usage(partial, max_tokens,
-                      req_chars=sum(len(m.get("content") or "")
-                                    for m in payload.get("messages", [])))
+        _report_partial()
         raise _StreamInterrupted(f"ストリーミング受信が中断しました：{e}",
                                  chars=content_len + think_len)
     if chunks == 0 and not content_parts and not think_parts:
         if strict:
             raise ExternalAPIError("other", 200, None, "応答が空でした")
         raise _StreamUnsupported("empty stream")
+    if not strict and not done and not finish_reason:
+        # 終わりの合図（[DONE]・finish_reason）が無いまま閉じた＝途中で切れた
+        _report_partial()
+        raise _StreamInterrupted("ストリーミング受信が終わりの合図なしに途中で閉じました",
+                                 chars=content_len + think_len)
     j = {"model": model,
          "choices": [{"message": {"content": "".join(content_parts),
                                   "reasoning_content": "".join(think_parts)}}]}

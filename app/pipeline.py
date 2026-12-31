@@ -750,6 +750,25 @@ def set_stage(work_id, stage):
 
 def set_chapter_status(chapter_id, status):
     db.run("UPDATE chapters SET status=? WHERE id=?", (status, chapter_id))
+    if status not in ("generating", "revising"):
+        mark_body_incomplete(chapter_id, False)  # 状態が確定したら印は不要
+
+
+def mark_body_incomplete(chapter_id, incomplete=True):
+    """本文が未完成（生成の途中）の印を付ける・外す。
+
+    下書きは書き足しの途中や状態・要約の作成前にも保存されるため、下書きの有無だけ
+    では完成したか判断できない。失敗・再起動の後に reset_stuck_chapters がこの印を見る。
+    """
+    key = f"body_incomplete:{chapter_id}"
+    if incomplete:
+        db.set_setting(key, "1")
+    else:
+        db.run("DELETE FROM settings WHERE key=?", (key,))
+
+
+def body_incomplete(chapter_id):
+    return db.get_setting(f"body_incomplete:{chapter_id}", "") == "1"
 
 
 def work_min_chars(work):
@@ -820,6 +839,7 @@ def ensure_min_chars(job, work, ch, body, progress=None):
         extra = (extra or "").strip()
         if extra:
             body = body.rstrip() + "\n" + extra
+            mark_body_incomplete(ch["id"])  # 途中保存。この後に落ちても完成扱いにしない
             save_artifact(work, ch, "draft", f"ch{ch['number']:03d}.txt", body)
         if len(extra) < 300:
             stalls += 1
@@ -1618,6 +1638,7 @@ def _body_pass(job, work, chapters, thread=False):
         if ch["status"] == "generated":
             continue
         set_chapter_status(ch["id"], "generating")
+        mark_body_incomplete(ch["id"])  # 状態・要約まで終わるまでは未完成
         pw = progress_writer(work, ch, label)
         try:
             if thread:
@@ -1888,9 +1909,15 @@ def revise_chapters(job, work, chapters, model_changed=False):
     for ch in chapters:
         if _cancelled(job):
             return False
-        set_chapter_status(ch["id"], "revising")
+        if ch["number"] < 1:
+            continue  # 第0章（読み込んだ著者の原稿）は決して書き換えない
         draft = latest_artifact(work["id"], ch["id"], "draft")
         body = read_text(draft["path"]) if draft else ""
+        if not body.strip():
+            # 空の本文を渡すと、モデルの創作が完成稿として保存されてしまう
+            add_notice(work, f"第{ch['number']}章は1次出力の本文が無いため、2次修正を飛ばしました。")
+            continue
+        set_chapter_status(ch["id"], "revising")
         pw = progress_writer(work, ch, "2次修正")
         try:
             revised = llm.chat(
@@ -1952,6 +1979,7 @@ def do_generate_thread(job, work):
             return
         if ch["status"] != "generated":
             set_chapter_status(ch["id"], "generating")
+            mark_body_incomplete(ch["id"])  # 状態・要約まで終わるまでは未完成
             pw = progress_writer(work, ch, "生成")
             try:
                 instruction = design_prompt(work, ch, work["request"], use_tail=False) + plan_instruction(work, ch)
@@ -2014,10 +2042,11 @@ def do_revise_all(job, work):
     """2次修正：モデルが切り替わったことを API で検知してから改修する。切替待ちは無期限。
 
     スレッドモードの作品では切替を待たず、現在のモデルのまま即時実行する。
+    第0章（続き作品で読み込んだ著者の原稿）は対象にしない。
     """
     if work_mode(work) == "thread":
         set_stage(work["id"], "revising")
-        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
         if not revise_chapters(job, work, chapters):
             return
         set_stage(work["id"], "done")
@@ -2032,7 +2061,7 @@ def do_revise_all(job, work):
         new_model = providers.revise_model(pid)
         set_stage(work["id"], "revising")
         db.set_setting(f"work:{work['id']}:revise_model", new_model)
-        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+        chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
         token = llm.MODEL_OVERRIDE.set(new_model)
         try:
             ok = revise_chapters(job, work, chapters, model_changed=new_model != main_model)
@@ -2068,7 +2097,7 @@ def do_revise_all(job, work):
 
     set_stage(work["id"], "revising")
     db.set_setting(f"work:{work['id']}:revise_model", str(new_model or ""))
-    chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND status='generated' ORDER BY number", (work["id"],))
+    chapters = db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1 AND status='generated' ORDER BY number", (work["id"],))
     if not revise_chapters(job, work, chapters, model_changed=True):
         return
     set_stage(work["id"], "done")
@@ -2360,6 +2389,15 @@ def do_search_term(job, work):
         notify(f"【小説ハーネス】「{work['title']}」の用語メモ（{term}）を作成しました。")
 
 
+def _restore_status(work, ch, prev_status):
+    """再生成が中断した章の状態を戻す。書き足しの途中保存で下書きが欠けていたり、
+    final を消した後だったりするので、元が本文ありの状態なら成果物から決め直す。"""
+    if prev_status in ("generated", "final"):
+        reset_stuck_chapters(work["id"])
+    else:
+        set_chapter_status(ch["id"], prev_status)
+
+
 def do_regen_chapter(job, work):
     """章ページの「修正要綱」からの再生成：要綱を生成指示に含めて、その章だけを作り直す。
 
@@ -2374,6 +2412,8 @@ def do_regen_chapter(job, work):
                 (payload.get("chapter_id"), work["id"]))
     if not ch:
         raise RuntimeError("再生成する章が見つかりません。")
+    if ch["number"] < 1:
+        raise RuntimeError("第0章（読み込んだ文書）は再生成できません。")
     notes = (payload.get("notes") or "").strip()
     prev_status = ch["status"]
     set_chapter_status(ch["id"], "generating")
@@ -2422,6 +2462,7 @@ def do_regen_chapter(job, work):
         body = ensure_min_chars(job, work, ch, body, progress=pw)
         save_artifact(work, ch, "draft", f"ch{ch['number']:03d}.txt", body)
         bump_body_version(ch["id"], "draft")
+        mark_body_incomplete(ch["id"], False)
         clear_partial(work, ch)
         for kind in ("revised", "final"):
             for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND chapter_id=? AND kind=?",
@@ -2445,11 +2486,11 @@ def do_regen_chapter(job, work):
     except llm.LoopDetectedError as e:
         save_loop_log(work, ch, "章の再生成", e)
         clear_partial(work, ch)
-        set_chapter_status(ch["id"], prev_status)
+        _restore_status(work, ch, prev_status)
         raise
     except llm.JobCancelledError:
         clear_partial(work, ch)
-        set_chapter_status(ch["id"], prev_status)
+        _restore_status(work, ch, prev_status)
         raise
     except Exception:
         clear_partial(work, ch)
@@ -2649,6 +2690,8 @@ def do_regen_full(job, work):
                 (payload.get("chapter_id"), work["id"]))
     if not ch:
         raise RuntimeError("再生成する章が見つかりません。")
+    if ch["number"] < 1:
+        raise RuntimeError("第0章（読み込んだ文書）は再生成できません。")
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work["id"],))
     _expand_one_plan(work, ch, chapters)
     do_regen_chapter(job, work)
@@ -2921,6 +2964,8 @@ def reset_stuck_chapters(work_id=None, skip_active=False):
     """生成中・修正中のまま残った章を、成果物の有無に応じた状態へ戻す（#55）。
 
     final があれば final、下書きがあれば generated、どちらも無ければ outlined。
+    ただし本文が未完成の印（mark_body_incomplete）が付いた章は、下書きがあっても
+    outlined に戻す（短い章や、終了状態・要約の無い章を生成済みにしない）。
     起動時の回復（recover_stale_jobs）と、ワーカーでジョブが失敗・停止した直後に使う。
     工程ごとの except に頼らず、ここで一括して戻す（本文生成・範囲生成・単章生成・
     スレッドモード・2次修正のどれで落ちても効く。今後工程が増えても漏れない）。
@@ -2941,7 +2986,8 @@ def reset_stuck_chapters(work_id=None, skip_active=False):
                            (ch["work_id"], ch["id"]))
         has_draft = db.one("SELECT id FROM artifacts WHERE work_id=? AND chapter_id=? AND kind='draft' LIMIT 1",
                            (ch["work_id"], ch["id"]))
-        set_chapter_status(ch["id"], "final" if has_final else ("generated" if has_draft else "outlined"))
+        complete = has_draft and not body_incomplete(ch["id"])
+        set_chapter_status(ch["id"], "final" if has_final else ("generated" if complete else "outlined"))
 
 
 def _reset_after_job(work):

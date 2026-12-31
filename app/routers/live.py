@@ -32,7 +32,8 @@ def work_live(work_id: int):
         "dyn-current": _current_work_html(w),
     }
     if (w.get("mode") or "switch") == "single":
-        regions["dyn-single"] = _single_gen_html(w, chapters[0] if chapters else None)
+        regions["dyn-single"] = _single_gen_html(
+            w, next((c for c in chapters if c["number"] >= 1), None))
     texts = {f"ch-status-{c['number']}": _ch_status_label(c["status"]) for c in chapters}
     styles = {f"ch-status-{c['number']}": _ch_status_style(c["status"]) for c in chapters}
     return JSONResponse({"reload": not active, "regions": regions, "texts": texts, "styles": styles})
