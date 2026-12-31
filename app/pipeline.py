@@ -1281,10 +1281,11 @@ def _save_plan(work, ch, sections):
     save_artifact(work, ch, "plan", f"ch{ch['number']:03d}_plan.txt", plan_to_text(sections))
     has_body = (latest_artifact(work["id"], ch["id"], "final")
                 or latest_artifact(work["id"], ch["id"], "draft"))
-    if sections.get("章終了時の状態") and not has_body:
-        # 本文が無い章だけ、計画の終了状態を状態チェーンへ流す。
-        # 本文がある章の state は本文から作った実績なので、計画の予定で上書きしない（#77）。
-        # 計画ファイル側には「章終了時の状態」が残る。
+    has_state = latest_artifact(work["id"], ch["id"], "state")
+    if sections.get("章終了時の状態") and not (has_body and has_state):
+        # 本文と state が揃っている章では、本文から作った実績を計画の予定で上書きしない（#77）。
+        # 本文が無い章、または本文はあるが state がまだ無い章では、計画の終了状態を
+        # 状態チェーンへ流す。計画ファイル側には「章終了時の状態」が残る。
         save_artifact(work, ch, "state", f"ch{ch['number']:03d}_state.txt",
                       sections["章終了時の状態"])
 

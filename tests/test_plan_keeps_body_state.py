@@ -1,7 +1,8 @@
 """#77：本文のある章で展開計画だけ作り直しても、本文から作った終了状態を残す。
 
-本文（draft / final）がある章では計画の「章終了時の状態」を state に書かない。
-本文の無い章では従来どおり、計画の終了状態を state として次章へ渡す。
+本文（draft / final）と state が揃っている章では、計画の「章終了時の状態」で
+state を上書きしない。本文の無い章、および本文はあるが state がまだ無い章では、
+従来どおり計画の終了状態を state として次章へ渡す。
 モデルは MOCK_LLM のモック応答を使う。
 """
 import json
@@ -74,6 +75,16 @@ def test_expand_plans_keeps_body_state_and_still_chains_unwritten_chapter():
 
 def test_plan_without_body_saves_end_state_for_next_chapter():
     w, ch1, _ch2 = _setup()
+    pipeline.do_expand_plan_one(_job(w, ch1), w)
+    assert pipeline.chapter_end_state(w, ch1) == PLAN_END_MARK
+    assert pipeline.current_state(w, before_number=2) == PLAN_END_MARK
+    assert pipeline.get_plan(w, ch1)["章終了時の状態"] == PLAN_END_MARK
+
+
+def test_plan_fills_state_when_body_exists_but_state_is_missing():
+    w, ch1, _ch2 = _setup()
+    pipeline.save_artifact(w, ch1, "draft", "ch001.txt", "第1章の本文")
+    assert pipeline.latest_artifact(w["id"], ch1["id"], "state") is None
     pipeline.do_expand_plan_one(_job(w, ch1), w)
     assert pipeline.chapter_end_state(w, ch1) == PLAN_END_MARK
     assert pipeline.current_state(w, before_number=2) == PLAN_END_MARK
