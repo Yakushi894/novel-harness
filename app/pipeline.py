@@ -436,6 +436,34 @@ MAX_CHAPTERS = int(os.environ.get("MAX_CHAPTERS", "300"))
 # 255 バイトで、日本語は1文字3バイトのため、文字数ではなくバイト数で切る（#25）
 SOURCE_NAME_MAX_BYTES = 180
 
+# アプリが source/ に書く名前（#78）。素材と同じパスになると save_artifact が
+# 古い行を消すため、アップロード名はこれらを避ける。
+ANALYSIS_SOURCE_NAME = "analysis.txt"
+GLOSSARY_SOURCE_PREFIX = "glossary_"
+CHARACTER_SOURCE_PREFIX = "character_"
+RESERVED_SOURCE_UPLOAD_PREFIX = "upload_"
+
+
+def is_reserved_source_name(name: str) -> bool:
+    """アプリが source/ に書くファイル名か（解析結果・用語メモ・キャラクター資料）。"""
+    return (
+        name == ANALYSIS_SOURCE_NAME
+        or name.startswith(GLOSSARY_SOURCE_PREFIX)
+        or name.startswith(CHARACTER_SOURCE_PREFIX)
+    )
+
+
+def _clip_source_name(name: str) -> str:
+    """長すぎる素材名を、拡張子を残して UTF-8 バイト数で切り詰める（#25）。"""
+    if len(name.encode("utf-8")) <= SOURCE_NAME_MAX_BYTES:
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(ext.encode("utf-8")) > 16:
+        stem, ext = name, ""
+    budget = SOURCE_NAME_MAX_BYTES - len(ext.encode("utf-8"))
+    stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    return stem + ext
+
 
 def safe_source_name(filename) -> str:
     """アップロードされた素材のファイル名を、保存に使える安全な名前にする（#25）。
@@ -443,7 +471,8 @@ def safe_source_name(filename) -> str:
     従来の文字種の置換（英数字・日本語・`.`・`-` 以外は `_`）は維持し、
     さらに「`.` だけ」の名前（`..` など）は ValueError、先頭の `.`
     は `_` に替え（隠しファイルにしない）、長すぎる名前は拡張子を残して
-    バイト数で切り詰める。
+    バイト数で切り詰める。アプリが source/ に書く予約名と重なる場合は
+    `upload_` を付けて別名にする（#78）。
     """
     name = re.sub(r"[^\w.\-]+", "_", filename or "source.txt")
     # 拒否するのは「ドットだけ」（`.`・`..` など）に限る。記号だけの名前（★★ → `_`）は
@@ -452,13 +481,9 @@ def safe_source_name(filename) -> str:
         raise ValueError("素材ファイルの名前が不正です（ファイル名を付け直してください）")
     if name.startswith("."):
         name = "_" + name[1:]
-    if len(name.encode("utf-8")) > SOURCE_NAME_MAX_BYTES:
-        stem, ext = os.path.splitext(name)
-        if len(ext.encode("utf-8")) > 16:
-            stem, ext = name, ""
-        budget = SOURCE_NAME_MAX_BYTES - len(ext.encode("utf-8"))
-        stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
-        name = stem + ext
+    name = _clip_source_name(name)
+    if is_reserved_source_name(name):
+        name = _clip_source_name(RESERVED_SOURCE_UPLOAD_PREFIX + name)
     return name
 
 
@@ -872,7 +897,7 @@ def do_analyze(job, work):
         prompts.ANALYSIS_USER.format(text=text),
         max_tokens=design_max_tokens(),
         temperature=temperature(), phase="文書を解析中")
-    save_artifact(work, None, "analysis", "analysis.txt", result)
+    save_artifact(work, None, "analysis", ANALYSIS_SOURCE_NAME, result)
     state = llm.chat(
         "auto", prompts.STATE_EXTRACT_SYSTEM + sys_note(work),
         prompts.STATE_EXTRACT_USER.format(analysis=result, text=text),
@@ -2121,12 +2146,12 @@ def glossary_filename(term) -> str:
     用語全体のハッシュ8桁を付けて、記号違い・41文字目以降違いの用語と衝突させない。"""
     head = re.sub(r"[^\w]+", "_", term)[:40]
     digest = hashlib.sha1(term.encode("utf-8")).hexdigest()[:8]
-    return f"glossary_{head}_{digest}.txt"
+    return f"{GLOSSARY_SOURCE_PREFIX}{head}_{digest}.txt"
 
 
 def _legacy_glossary_filename(term) -> str:
     """v2.0 までの用語メモのファイル名（先頭40文字のみ。衝突し得る）。"""
-    return "glossary_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+    return GLOSSARY_SOURCE_PREFIX + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
 
 
 def glossary_artifacts_for(term, rows):
@@ -2378,7 +2403,7 @@ def do_search_term(job, work):
                 label=f"{origin} {term}".strip(), material=material),
             max_tokens=max_tokens("max_tokens_design", "MAX_TOKENS_DESIGN", 8192),
             temperature=temperature(), phase="用語の意味を検索中")
-        fname = "character_" + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
+        fname = CHARACTER_SOURCE_PREFIX + re.sub(r"[^\w]+", "_", term)[:40] + ".txt"
         save_artifact(work, None, "character", fname, profile)
         notify(f"【小説ハーネス】「{work['title']}」のキャラクター概要（{term}）を作成しました。")
     else:
