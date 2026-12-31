@@ -1,5 +1,6 @@
 """設定・バックアップ／復元のルータ（#16 段階4で main.py から分離）。"""
 import os
+import re
 import shutil
 from datetime import datetime
 import sqlite3
@@ -52,7 +53,7 @@ SETTINGS_ERRORS = {
     "keycleared_sakura": "さくらの AI Engine の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "keycleared_compat": "その他の OpenAI 互換 API の接続先 URL を変えたため、保存済みの API キーを消しました（#44）。キーを入れ直してください。",
     "compat_incomplete": "その他の OpenAI 互換 API を使うには、接続先 URL とモデルが必要です。接続先はローカルのままにしました（ほかの設定は保存しました）。",
-    "number": "数値の設定に使えない値がありました。Context Window と Max Tokens は1以上の整数、Temperature は0以上、思考予算は0以上の整数で入れてください。その欄は変更していません（ほかの設定は保存しました）。",
+    "number": "数値の設定に使えない値がありました。Context Window と Max Tokens は1以上の整数、Temperature は0〜2、思考予算は0以上の整数で入れてください。その欄は変更していません（ほかの設定は保存しました）。",
     "url": "外部の接続先 URL は https:// で始まるものだけ保存できます（API キーを平文で送らないため）。URL は変更していません。",
 }
 
@@ -556,50 +557,83 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("loop_detect", "1" if loop_detect == "1" else "0")
     db.set_setting("loop_body_only", "1" if loop_body_only == "1" else "0")
     db.set_setting("parser_retry", "1" if parser_retry == "1" else "0")
-    if term_check_max.strip():  # 欄の無い旧い送信では変えない（#52 D）
-        db.set_setting("term_check_max", term_check_max.strip())
-    db.set_setting("llm_retry_max", llm_retry_max.strip())
-    db.set_setting("llm_retry_wait_1", llm_retry_wait_1.strip())
-    db.set_setting("llm_retry_wait_2", llm_retry_wait_2.strip())
+    # 再配置より前に Context Window を検証する。不正な値で各 Max Tokens を上書きしない
+    ctx_changed_to = int(ctx_window.strip()) if _valid_number("ctx_window", ctx_window.strip()) else None
+    numeric = {
+        "ctx_window": ctx_window, "ctx_window_revise": ctx_window_revise,
+        "max_tokens_outline": max_tokens_outline, "max_tokens_design": max_tokens_design,
+        "max_tokens_chapter": max_tokens_chapter, "max_tokens_summary": max_tokens_summary,
+        "max_tokens_revise": max_tokens_revise, "temperature": temperature,
+        "reasoning_budget_tokens": reasoning_budget_tokens,
+        "term_check_max": term_check_max, "llm_retry_max": llm_retry_max,
+        "llm_retry_wait_1": llm_retry_wait_1, "llm_retry_wait_2": llm_retry_wait_2,
+    }
     # Context Window が変わったら、各 Max Tokens を比率で自動再配置する。
-    try:
-        new_ctx = int(ctx_window) if ctx_window.strip() else None
-    except ValueError:
-        new_ctx = None
-    if new_ctx and new_ctx != pipeline.ctx_window():
-        alloc = pipeline.allocate_tokens(new_ctx)
-        max_tokens_outline = str(alloc["max_tokens_outline"])
-        max_tokens_design = str(alloc["max_tokens_design"])
-        max_tokens_chapter = str(alloc["max_tokens_chapter"])
-        max_tokens_summary = str(alloc["max_tokens_summary"])
+    if ctx_changed_to is not None and ctx_changed_to >= 1 and ctx_changed_to != pipeline.ctx_window():
+        alloc = pipeline.allocate_tokens(ctx_changed_to)
+        for key in ("max_tokens_outline", "max_tokens_design", "max_tokens_chapter", "max_tokens_summary"):
+            numeric[key] = str(alloc[key])
         # max_tokens_revise は2次用ウィンドウの80%が実行値で、表示も実行値から
         # 描画するため、通常ウィンドウの再配置では上書きしない。
-    # 数値欄の範囲（#114）。Context Window と Max Tokens は 1 以上の整数、
-    # Temperature は 0 以上、思考予算は 0 以上の整数（0＝サーバー任せ）。
     # 範囲外・数値でない値は保存せず、前の値のままにして画面で知らせる。
-    for key, val, kind in (("ctx_window", ctx_window, "int1"), ("ctx_window_revise", ctx_window_revise, "int1"),
-                           ("max_tokens_outline", max_tokens_outline, "int1"),
-                           ("max_tokens_design", max_tokens_design, "int1"), ("max_tokens_chapter", max_tokens_chapter, "int1"),
-                           ("max_tokens_summary", max_tokens_summary, "int1"), ("max_tokens_revise", max_tokens_revise, "int1"),
-                           ("temperature", temperature, "float0"), ("reasoning_budget_tokens", reasoning_budget_tokens, "int0")):
+    for key, val in numeric.items():
         val = val.strip()
         if not val:
+            # 通信断リトライは従来どおり、空欄で既定値に戻す。
+            # それ以外の欄（思考予算を含む）は空欄なら変更しない。
+            if key in ("llm_retry_max", "llm_retry_wait_1", "llm_retry_wait_2"):
+                db.set_setting(key, "")
             continue
-        try:
-            if kind == "float0":
-                f = float(val)
-                ok = f >= 0 and f != float("inf")
-            else:
-                n = int(val)
-                ok = n >= (1 if kind == "int1" else 0)
-        except (ValueError, OverflowError):
-            ok = False
-        if ok:
+        if _valid_number(key, val):
             db.set_setting(key, val)
         else:
-            errs.append("number")
+            errs.append(f"number_{key}")
     err = ",".join(dict.fromkeys(errs))
     return RedirectResponse("/settings" + (f"?err={err}" if err else ""), status_code=303)
+
+
+# 数値設定の範囲（#114）：キー → (表示名, 種類, 下限, 上限)。上限 None は制限なし。
+_POSITIVE = ("int", 1, None)
+NUMERIC_SETTINGS = {
+    "ctx_window": ("Context Window", *_POSITIVE),
+    "ctx_window_revise": ("2次修正用 Context Window", *_POSITIVE),
+    "max_tokens_outline": ("Max Tokens：概要生成", *_POSITIVE),
+    "max_tokens_design": ("Max Tokens：生成指示書・文書解析", *_POSITIVE),
+    "max_tokens_chapter": ("Max Tokens：本文生成（1次出力）", *_POSITIVE),
+    "max_tokens_summary": ("Max Tokens：要約", *_POSITIVE),
+    "max_tokens_revise": ("Max Tokens：2次修正", *_POSITIVE),
+    "temperature": ("Temperature", "float", 0, 2),
+    "reasoning_budget_tokens": ("思考予算 reasoning_budget_tokens", "int", 0, None),
+    "term_check_max": ("用語チェック：1回に調べる語の上限", "int", 1, 20),
+    "llm_retry_max": ("通信断リトライ：最大回数", "int", 0, None),
+    "llm_retry_wait_1": ("通信断リトライ：待ち秒（1回目）", "int", 0, None),
+    "llm_retry_wait_2": ("通信断リトライ：待ち秒（2回目以降）", "int", 0, None),
+}
+_INT_RE = re.compile(r"[+-]?[0-9]+")
+_FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+
+def _valid_number(key: str, val: str) -> bool:
+    """半角の数字だけ受け付ける（int()/float() が許す 1_000 や inf・nan は弾く）。"""
+    _, kind, lo, hi = NUMERIC_SETTINGS[key]
+    if not (_INT_RE if kind == "int" else _FLOAT_RE).fullmatch(val):
+        return False
+    try:
+        n = int(val) if kind == "int" else float(val)
+    except (ValueError, OverflowError):
+        return False
+    return n >= lo and (hi is None or n <= hi)
+
+
+for _key, (_label, _kind, _lo, _hi) in NUMERIC_SETTINGS.items():
+    if _kind == "float":
+        _rule = f"{_lo}〜{_hi}の数値"
+    elif _hi is not None:
+        _rule = f"{_lo}〜{_hi}の整数"
+    else:
+        _rule = f"{_lo}以上の整数"
+    SETTINGS_ERRORS[f"number_{_key}"] = (
+        f"「{_label}」は{_rule}で入れてください（半角数字）。この欄は変更していません（ほかの設定は保存しました）。")
 
 
 def _pick_model(sel, custom):
