@@ -579,11 +579,16 @@ def sys_note(work, ch=None):
     return "".join("\n" + p for p in parts)
 
 
-def settings_text(work, ctx=None):
+def settings_text(work, ctx=None, ch=None):
+    """設定資料一式。描写レベルの誘導文も、user 側に効かせるためここに含める。
+
+    sys_note と同じく、章単位の工程からは ch 付きで呼ぶこと。作品の既定値のまま
+    入れると、章の上書きと食い違う指示が同じプロンプトに並ぶ（#72）。
+    """
     parts = [work["settings"] or ""]
     if is_fanfic(work):
         parts.append("【二次創作】本作は既存作品の二次創作です。キャラクターの言動は原作準拠を意識してください。")
-    en = erotic_note(work)
+    en = erotic_note(work, ch)
     if en:
         parts.append(en)
     for a in db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='analysis' ORDER BY id", (work["id"],)):
@@ -797,9 +802,9 @@ def ensure_min_chars(job, work, ch, body, progress=None):
         base_snapshot = body
         try:
             extra = llm.chat(
-                "auto", prompts.CONTINUE_SYSTEM + sys_note(work),
+                "auto", prompts.CONTINUE_SYSTEM + sys_note(work, ch),
                 prompts.CONTINUE_USER.format(
-                    settings=settings_text(work),
+                    settings=settings_text(work, ch=ch),
                     outlines=outlines_text(work),
                     summaries=summaries_text(work, ch["number"]),
                     forbidden=forbidden_scope_text(work, ch),
@@ -1284,7 +1289,7 @@ def _ensure_final_state(work, ch, chapters, sections):
         raw = llm.chat(
             "auto", prompts.FINAL_STATE_SYSTEM + sys_note(work, ch),
             prompts.FINAL_STATE_USER.format(
-                settings=settings_text(work), outlines=outlines_text(work),
+                settings=settings_text(work, ch=ch), outlines=outlines_text(work),
                 number=ch["number"], title=ch["title"],
                 detail=sections.get("詳細概要", ""),
                 content=sections.get("章内容詳細", ""),
@@ -1339,7 +1344,7 @@ def _expand_one_plan(work, ch, chapters):
     順で引く）を使うため、全章連鎖生成と単独生成で同じ結果になる。
     """
     user = prompts.PLAN_EXPAND_USER.format(
-        settings=settings_text(work), outlines=outlines_text(work),
+        settings=settings_text(work, ch=ch), outlines=outlines_text(work),
         number=ch["number"], title=ch["title"], outline=ch["outline"],
         start_state=plan_start_state(work, ch, chapters),
         final_note=_final_note(work, ch, chapters), notes_block="")
@@ -1536,7 +1541,7 @@ def do_regen_plan(job, work):
     text = llm.chat(
         "auto", prompts.PLAN_REGEN_SYSTEM + sys_note(work, ch),
         prompts.PLAN_REGEN_USER.format(
-            settings=settings_text(work),
+            settings=settings_text(work, ch=ch),
             number=ch["number"], title=ch["title"],
             detail=sections.get("詳細概要", ""),
             start_state=sections.get("章開始時の状態", ""),
@@ -1589,7 +1594,7 @@ def design_prompt(work, chapter, intent, use_tail=True):
     text = llm.chat(
         "auto", prompts.PROMPT_DESIGN_SYSTEM + sys_note(work, chapter),
         prompts.PROMPT_DESIGN_USER.format(
-            settings=settings_text(work),
+            settings=settings_text(work, ch=chapter),
             state=current_state(work, chapter["number"]),
             summaries=summaries_text(work, chapter["number"]),
             prev_tail=prev_tail(work, chapter["number"]) if use_tail else "",
@@ -1624,7 +1629,7 @@ def _body_pass(job, work, chapters, thread=False):
             body = llm.chat(
                 "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
                 prompts.CHAPTER_USER.format(
-                    instruction=instruction, settings=settings_text(work),
+                    instruction=instruction, settings=settings_text(work, ch=ch),
                     state=prev_state,
                     outlines=outlines_text(work),
                     summaries=summaries_text(work, ch["number"]),
@@ -1721,7 +1726,7 @@ def _prev_end_state_exists(work, number):
 def _range_one_outline(work, ch):
     """範囲生成用：1章分の概要を新規作成（または作り直し）して chapters を更新する。"""
     user = prompts.OUTLINE_RANGE_USER.format(
-        request=work["request"], settings=settings_text(work),
+        request=work["request"], settings=settings_text(work, ch=ch),
         state=current_state(work, ch["number"]),
         outlines=outlines_text(work), number=ch["number"])
     if is_continuation(work):
@@ -1729,7 +1734,7 @@ def _range_one_outline(work, ch):
                  "この章の概要は、その続きとして新しい出来事を進める内容にしてください。"
                  "既存文書の内容を要約・再構成しないでください。")
     text = llm.chat(
-        "auto", prompts.OUTLINE_SYSTEM + sys_note(work), user,
+        "auto", prompts.OUTLINE_SYSTEM + sys_note(work, ch), user,
         max_tokens=max_tokens("max_tokens_outline", "MAX_TOKENS_OUTLINE", 16384),
         temperature=temperature(), phase=f"第{ch['number']}章 概要を作成中")
     found = parse_outline_text(text)
@@ -1889,9 +1894,9 @@ def revise_chapters(job, work, chapters, model_changed=False):
         pw = progress_writer(work, ch, "2次修正")
         try:
             revised = llm.chat(
-                "auto", prompts.REVISE_SYSTEM + sys_note(work),
+                "auto", prompts.REVISE_SYSTEM + sys_note(work, ch),
                 prompts.REVISE_USER.format(
-                    settings=settings_text(work, ctx=eff_ctx), outlines=outlines_text(work),
+                    settings=settings_text(work, ctx=eff_ctx, ch=ch), outlines=outlines_text(work),
                     number=ch["number"], title=ch["title"], text=body),
                 max_tokens=revise_max_tokens(model_changed),
                 temperature=temperature(), progress=pw, body=True,
@@ -1955,7 +1960,7 @@ def do_generate_thread(job, work):
                 body = llm.chat(
                     "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
                     prompts.CHAPTER_USER.format(
-                        instruction=instruction, settings=settings_text(work),
+                        instruction=instruction, settings=settings_text(work, ch=ch),
                         state=prev_state,
                         outlines=outlines_text(work),
                         summaries=summaries_text(work, ch["number"]),
@@ -2402,7 +2407,7 @@ def do_regen_chapter(job, work):
         body = llm.chat(
             "auto", prompts.CHAPTER_SYSTEM + sys_note(work, ch),
             prompts.CHAPTER_USER.format(
-                instruction=instruction, settings=settings_text(work),
+                instruction=instruction, settings=settings_text(work, ch=ch),
                 state=prev_state,
                 outlines=outlines_text(work),
                 summaries=summaries_text(work, ch["number"]),
@@ -2512,7 +2517,7 @@ def _rev_outline_user_slim(work, ch, base_outline, notes):
     else:
         start_state = prev_state
     return prompts.REV_OUTLINE_USER_SLIM.format(
-        request=work["request"], settings=settings_text(work),
+        request=work["request"], settings=settings_text(work, ch=ch),
         prev_state=prev_state or "（なし）", start_state=start_state or "（なし）",
         number=ch["number"], title=ch["title"], outline=base_outline, notes=notes)
 
@@ -2546,7 +2551,7 @@ def _rev_outline_user(work, ch, base_outline, notes):
     plan_secs = get_plan(work, ch)
     plan_text = plan_to_text(plan_secs) if plan_secs else "（なし）"
     return prompts.REV_OUTLINE_USER.format(
-        request=work["request"], settings=settings_text(work),
+        request=work["request"], settings=settings_text(work, ch=ch),
         outlines=outlines_text(work),
         state=current_state(work, ch["number"]),
         number=ch["number"], title=ch["title"], outline=base_outline,
@@ -2665,7 +2670,7 @@ def do_outline_chapter(job, work):
     if not ch:
         raise RuntimeError("概要を再生成する章が見つかりません。")
     user = prompts.OUTLINE_ONE_USER.format(
-        request=work["request"], settings=settings_text(work),
+        request=work["request"], settings=settings_text(work, ch=ch),
         outlines=outlines_text(work), number=ch["number"])
     if is_continuation(work):
         user += ("\n\n【重要】設定資料に含まれる既存文書は「第0章」として既に書かれた前文です。"
