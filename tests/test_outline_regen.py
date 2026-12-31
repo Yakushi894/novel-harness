@@ -1,4 +1,8 @@
 """#80：各章概要の再生成で、確認なしに本文が外れないこと。"""
+import contextlib
+
+import pytest
+
 import db
 import main
 import pipeline
@@ -150,3 +154,104 @@ def test_outline_job_without_body_needs_no_confirm():
     assert r.status_code == 303
     jobs = db.q("SELECT id FROM jobs WHERE work_id=? AND kind='outline'", (w["id"],))
     assert len(jobs) == 1
+
+
+def _backup_texts(work_id):
+    rows = db.q(
+        "SELECT path FROM artifacts WHERE work_id=? AND chapter_id IS NULL AND kind='backup' "
+        "ORDER BY id", (work_id,))
+    return [pipeline.read_text(r["path"]) for r in rows]
+
+
+def test_outline_regen_keeps_previous_removed_backups(monkeypatch):
+    w, old = _work_with_bodies(3)
+    db.run("UPDATE works SET num_chapters=? WHERE id=?", (2, w["id"]))
+    w = db.one("SELECT * FROM works WHERE id=?", (w["id"],))
+    monkeypatch.setattr(pipeline.llm, "chat", _fake_outline(_OUTLINE_2))
+    pipeline.do_outline({}, w)
+    first = _backup_texts(w["id"])
+    assert any("第3章の本文" in t for t in first)
+
+    c3 = make_chapter(w, 3, title="再び", outline="概要3", status="final")
+    pipeline.save_artifact(w, c3, "final", "ch003.txt", "第3章の新しい本文")
+    pipeline.do_outline({}, w)
+    texts = _backup_texts(w["id"])
+    assert any("第3章の本文" in t for t in texts)
+    assert any("第3章の新しい本文" in t for t in texts)
+    assert _orphan_artifacts(w["id"]) == []
+
+
+def test_outline_regen_archives_revised_and_draft(monkeypatch):
+    w = make_work(num_chapters=2)
+    c1 = make_chapter(w, 1, title="旧題1", outline="旧概要1", status="final")
+    c2 = make_chapter(w, 2, title="旧題2", outline="旧概要2", status="final")
+    pipeline.save_artifact(w, c1, "final", "ch001.txt", "第1章の本文")
+    pipeline.save_artifact(w, c2, "draft", "ch002.txt", "第2章の下書き")
+    pipeline.save_artifact(w, c2, "revised", "ch002.txt", "第2章の修正稿")
+    pipeline.save_artifact(w, c2, "final", "ch002.txt", "第2章の完成稿")
+    db.run("UPDATE works SET num_chapters=? WHERE id=?", (1, w["id"]))
+    w = db.one("SELECT * FROM works WHERE id=?", (w["id"],))
+    monkeypatch.setattr(pipeline.llm, "chat", _fake_outline(
+        "第1章 新しい始まり\n新しい概要1。\n"))
+    pipeline.do_outline({}, w)
+
+    texts = _backup_texts(w["id"])
+    assert any("第2章の下書き" in t for t in texts)
+    assert any("第2章の修正稿" in t for t in texts)
+    assert any("第2章の完成稿" in t for t in texts)
+    assert db.q("SELECT id FROM artifacts WHERE chapter_id=?", (c2["id"],)) == []
+    assert _orphan_artifacts(w["id"]) == []
+    kept = pipeline.latest_artifact(w["id"], c1["id"], "final")
+    assert pipeline.read_text(kept["path"]) == "第1章の本文"
+
+
+def test_outline_save_rolls_back_on_error(monkeypatch):
+    w, old = _work_with_bodies(3)
+    real = db.transaction
+
+    class _FailingConn:
+        def __init__(self, conn):
+            self._conn = conn
+            self._n = 0
+
+        def execute(self, sql, args=()):
+            self._n += 1
+            if self._n >= 2:
+                raise RuntimeError("injected")
+            return self._conn.execute(sql, args)
+
+    @contextlib.contextmanager
+    def failing():
+        with real() as conn:
+            yield _FailingConn(conn)
+
+    monkeypatch.setattr(pipeline.db, "transaction", failing)
+    with pytest.raises(RuntimeError, match="injected"):
+        pipeline.save_outline_chapters(w, {1: ("新1", "概要1"), 2: ("新2", "概要2")})
+
+    chs = _chapters(w)
+    assert [c["id"] for c in chs] == [c["id"] for c in old]
+    for n, ch in enumerate(old, start=1):
+        art = pipeline.latest_artifact(w["id"], ch["id"], "final")
+        assert art is not None
+        assert pipeline.read_text(art["path"]) == f"第{n}章の本文"
+
+
+def test_outline_regen_cancels_queued_jobs_for_dropped_chapter(monkeypatch):
+    w, old = _work_with_bodies(3)
+    dropped_id = old[2]["id"]
+    db.run(
+        "INSERT INTO jobs(work_id, kind, status, payload, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?)",
+        (w["id"], "regen_chapter", "queued",
+         db.dumps({"chapter_id": dropped_id}), db.now(), db.now()))
+    db.run("UPDATE works SET num_chapters=? WHERE id=?", (2, w["id"]))
+    w = db.one("SELECT * FROM works WHERE id=?", (w["id"],))
+    monkeypatch.setattr(pipeline.llm, "chat", _fake_outline(_OUTLINE_2))
+    pipeline.do_outline({}, w)
+
+    job = db.one("SELECT status FROM jobs WHERE work_id=? AND kind='regen_chapter'", (w["id"],))
+    assert job["status"] == "cancelled"
+    with pytest.raises(RuntimeError, match="見つかりません"):
+        pipeline.do_regen_chapter(
+            {"payload": db.dumps({"chapter_id": dropped_id})}, w)

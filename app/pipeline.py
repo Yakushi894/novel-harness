@@ -1011,35 +1011,52 @@ def parse_outline_text(text, expected=None):
 
 
 def work_has_chapter_body(work_id):
-    """第1章以降に本文（draft / final）があるか。第0章の原稿は含めない。"""
+    """第1章以降に本文（draft / revised / final）があるか。第0章の原稿は含めない。"""
     return db.one(
         "SELECT a.id FROM artifacts a "
         "JOIN chapters c ON a.chapter_id=c.id "
-        "WHERE a.work_id=? AND c.number>=1 AND a.kind IN ('draft','final') LIMIT 1",
+        "WHERE a.work_id=? AND c.number>=1 AND a.kind IN ('draft','revised','final') LIMIT 1",
         (work_id,)) is not None
 
 
-def _drop_outline_chapter(work, ch):
-    """概要再生成で外れた章を消し、本文は作品単位の前版として残す。
+def _archive_dropped_chapter_bodies(work, ch):
+    """外れた章の draft / revised / final を、作品単位の前版へコピーする。
 
-    章行を消したあと、古い章IDを指す成果物が残らないようにする。
+    ファイル名に時刻を入れ、同じ章が再び外れても前回の退避を上書きしない。
     """
-    body_art = latest_artifact(work["id"], ch["id"], "final") or latest_artifact(
-        work["id"], ch["id"], "draft")
-    if body_art:
+    import datetime
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ms = int((time.time() % 1) * 1000)
+    n = int(ch["number"])
+    for kind in ("final", "revised", "draft"):
+        art = latest_artifact(work["id"], ch["id"], kind)
+        if not art:
+            continue
         try:
-            body = read_text(body_art["path"])
+            body = read_text(art["path"])
         except OSError:
             body = ""
         if (body or "").strip():
             save_artifact(
                 work, None, "backup",
-                f"outline_removed_ch{int(ch['number']):03d}.txt", body)
-    for a in db.q("SELECT * FROM artifacts WHERE chapter_id=?", (ch["id"],)):
-        remove_work_file(a["path"])
-    db.run("DELETE FROM artifacts WHERE chapter_id=?", (ch["id"],))
-    db.run("DELETE FROM reviews WHERE chapter_id=?", (ch["id"],))
-    db.run("DELETE FROM chapters WHERE id=?", (ch["id"],))
+                f"outline_removed_ch{n:03d}_{kind}_{ts}-{ms:03d}_{ch['id']}.txt",
+                body)
+
+
+def _cancel_queued_jobs_for_chapter(conn, work_id, chapter_id):
+    """外れた章を指す待機中ジョブを取り消す。実行時に章が無い状態を残さない。"""
+    rows = conn.execute(
+        "SELECT id, payload FROM jobs WHERE work_id=? AND status='queued'",
+        (work_id,)).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        if payload.get("chapter_id") == chapter_id:
+            conn.execute(
+                "UPDATE jobs SET status='cancelled', updated_at=? WHERE id=? AND status='queued'",
+                (db.now(), row["id"]))
 
 
 def save_outline_chapters(work, by_num):
@@ -1048,25 +1065,47 @@ def save_outline_chapters(work, by_num):
     章IDが変わらないので、既存の本文・計画などの成果物は引き継がれる。
     新しい概要に無い章だけ削除し、その章の成果物は参照先が残らないよう片付ける。
     第0章（読み込んだ原稿）は触らない。
+    同じ番号の章では status・本文・展開計画は旧概要のまま残す（#80 の方針）。
     """
     existing = {
         int(c["number"]): c
         for c in db.q("SELECT * FROM chapters WHERE work_id=? AND number>=1", (work["id"],))
     }
-    for n, ch in existing.items():
-        if n not in by_num:
-            _drop_outline_chapter(work, ch)
-    for n in sorted(by_num):
-        title, outline = by_num[n]
-        title, outline = (title or "").strip(), (outline or "").strip()
-        if n in existing:
-            db.run("UPDATE chapters SET title=?, outline=? WHERE id=?",
-                   (title, outline, existing[n]["id"]))
-        else:
-            db.run(
-                "INSERT INTO chapters(work_id, number, title, outline, status) "
-                "VALUES(?,?,?,?,'outlined')",
-                (work["id"], n, title, outline))
+    dropped = [ch for n, ch in existing.items() if n not in by_num]
+    files_to_remove = []
+    for ch in dropped:
+        _archive_dropped_chapter_bodies(work, ch)
+        for a in db.q("SELECT path, kind FROM artifacts WHERE chapter_id=?", (ch["id"],)):
+            if a["kind"] != "backup":
+                files_to_remove.append(a["path"])
+    with db.transaction() as conn:
+        for ch in dropped:
+            # 章単位の既存前版はファイルを残し、作品単位へ付け替える
+            conn.execute(
+                "UPDATE artifacts SET chapter_id=NULL WHERE chapter_id=? AND kind='backup'",
+                (ch["id"],))
+            conn.execute("DELETE FROM artifacts WHERE chapter_id=?", (ch["id"],))
+            conn.execute("DELETE FROM reviews WHERE chapter_id=?", (ch["id"],))
+            conn.execute("DELETE FROM chapters WHERE id=?", (ch["id"],))
+            for key in (
+                    f"plan_sec_ver:{ch['id']}", f"body_ver:{ch['id']}",
+                    f"rev_outline_notes:{ch['id']}", f"body_incomplete:{ch['id']}"):
+                conn.execute("DELETE FROM settings WHERE key=?", (key,))
+            _cancel_queued_jobs_for_chapter(conn, work["id"], ch["id"])
+        for n in sorted(by_num):
+            title, outline = by_num[n]
+            title, outline = (title or "").strip(), (outline or "").strip()
+            if n in existing:
+                conn.execute(
+                    "UPDATE chapters SET title=?, outline=? WHERE id=?",
+                    (title, outline, existing[n]["id"]))
+            else:
+                conn.execute(
+                    "INSERT INTO chapters(work_id, number, title, outline, status) "
+                    "VALUES(?,?,?,?,'outlined')",
+                    (work["id"], n, title, outline))
+    for path in files_to_remove:
+        remove_work_file(path)
 
 
 def do_outline(job, work):
@@ -1608,6 +1647,8 @@ def do_regen_plan(job, work):
     except ValueError:
         payload = {}
     ch = db.one("SELECT * FROM chapters WHERE id=?", (payload["chapter_id"],))
+    if not ch:
+        raise RuntimeError("計画を再生成する章が見つかりません。")
     chapters = db.q("SELECT * FROM chapters WHERE work_id=? ORDER BY number", (work["id"],))
     sections = get_plan(work, ch)
     if not sections:

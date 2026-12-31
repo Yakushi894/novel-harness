@@ -290,9 +290,12 @@ def work_detail(work_id: int):
     outline_confirm = ""
     outline_hidden = ""
     if outline_has_body:
+        # JS の confirm で止める。hidden の confirm_outline=1 は、古い画面からの
+        # 送信や JS 無効時にサーバ側で弾く／通すための印。JS 無効ではダイアログは出ない。
         outline_confirm = (
             " onsubmit=\"return confirm('本文のある章があります。"
             "各章概要を再生成すると題名と概要が更新されます。"
+            "同じ番号の章の本文と展開計画は、旧概要のまま残ります。"
             "新しい概要に無い章は本文ごと作品から外れます。実行しますか？')\"")
         outline_hidden = "<input type='hidden' name='confirm_outline' value='1'>"
     badge_expand = _badge_f((bool(_all_ch) and _all_ch <= _plan_ch) or "expand_plans" in _job_done, "expand_plans")
@@ -542,6 +545,8 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
 def work_job(work_id: int, kind: str = Form(...), confirm_outline: str = Form("")):
     if kind not in pipeline.HANDLERS:
         return PlainTextResponse("bad kind", status_code=400)
+    # 本文がある作品では、確認済みの印が無い送信ではジョブを登録しない。
+    # 画面は confirm 後に confirm_outline=1 を送る。古いページからの送信対策でもある。
     if kind == "outline" and pipeline.work_has_chapter_body(work_id) and confirm_outline != "1":
         w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
         if w:
