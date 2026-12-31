@@ -2171,7 +2171,7 @@ def revise_chapters(job, work, chapters, model_changed=False):
             revised = llm.chat(
                 "auto", prompts.REVISE_SYSTEM + sys_note(work, ch),
                 prompts.REVISE_USER.format(
-                    settings=settings_text(work, ctx=eff_ctx, ch=ch), outlines=outlines_text(work),
+                    settings=settings_text(work, ctx=eff_ctx, ch=ch),
                     number=ch["number"], title=ch["title"], text=body),
                 max_tokens=revise_max_tokens(model_changed),
                 temperature=temperature(), progress=pw, body=True,
