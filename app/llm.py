@@ -159,7 +159,7 @@ _THINK_REPEAT_SHARE = 0.25   # 5回以上出たフレーズが、直近4000字�
 _THINK_REPEAT_COUNT = 15     # 占める割合が小さくても止める回数
 
 
-def detect_loop(text, thinking=False):
+def detect_loop(text, thinking=False, early=False):
     """テキスト末尾の繰り返しループを検出する。検出したら dict、なければ None。
 
     判定は保守的（通常の小説本文・思考ではまず発火しない強さ）：
@@ -174,6 +174,9 @@ def detect_loop(text, thinking=False):
     ただし「- 所持品: 特記なし」のような項目行は、状態シートで人物ごとに
     繰り返されるのが正常なため、ルールA・C・Dの数え上げから除外する。
 
+    early=True（設定 loop_early=1 のとき、thinking にだけ使う）は、同じ規則の
+    条件を早める：A は4回連続、B は400字以上の区間、C は4回再出現、
+    D は4行連続、長さの下限は300字。既定（early=False）は従来どおり。
     thinking=True（思考の検査）では、ルールCを回数だけで発火させない。校正などの
     思考は、直し方を比べるために原文の同じ文を何度も引用するのが正常なため。
     5回以上出たフレーズの合計が直近4000字の 25% 以上を占めるか、同じフレーズが
@@ -195,9 +198,9 @@ def detect_loop(text, thinking=False):
             continue
         run = run + 1 if key == run_key else 1
         run_key = key
-        if run >= 6:
+        if run >= (4 if early else 6):
             return {"rule": "D", "unit": key, "repeats": run, "chars": len(text)}
-    if len(text) < 500:
+    if len(text) < (300 if early else 500):
         return None
     tail = text[-4000:]
     # A) 文単位の連続繰り返し
@@ -207,7 +210,7 @@ def detect_loop(text, thinking=False):
     for u in units:
         run = run + 1 if u == prev else 1
         prev = u
-        if run >= 6:
+        if run >= (4 if early else 6):
             return {"unit": u, "repeats": run, "chars": len(text)}
     # C) 短いフレーズの高頻度再出現（鍵括弧内も区切りに含める）
     counts = {}
@@ -215,7 +218,7 @@ def detect_loop(text, thinking=False):
         s = s.strip()
         if len(s) >= 10 and not _is_property_line(s):
             counts[s] = counts.get(s, 0) + 1
-    repeated = {s: c for s, c in counts.items() if c >= 5}
+    repeated = {s: c for s, c in counts.items() if c >= (4 if early else 5)}
     if repeated:
         unit = max(repeated, key=repeated.get) if thinking else next(iter(repeated))
         share = sum(len(s) * c for s, c in repeated.items()) / len(tail)
@@ -224,7 +227,7 @@ def detect_loop(text, thinking=False):
             return {"unit": unit, "repeats": repeated[unit], "chars": len(text)}
     # B) 周期的な繰り返し（末尾区間が p 字シフトした自分自身と一致）
     n = len(text)
-    for length in (2400, 1600, 800):
+    for length in ((2400, 1600, 800, 400) if early else (2400, 1600, 800)):
         if n <= length:
             continue
         seg = text[-length:]
@@ -750,7 +753,8 @@ def _check_loops(content, think):
         return
     if _setting("loop_body_only") == "1" and not _BODY_CALL.get():
         return
-    info = detect_loop(think, thinking=True)
+    early = _setting("loop_early") == "1"
+    info = detect_loop(think, thinking=True, early=early)
     if info:
         raise LoopDetectedError("thinking", info, content, think)
     info = detect_loop(content)
