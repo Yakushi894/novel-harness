@@ -1361,3 +1361,9 @@ PR #62（Grok・Muse の両レビュー承認）を取り込んだ。#41 の最�
 - **存在しない作品への 404（#84、PR #102）**：`POST /works/{id}/jobs`・`/search` が作品の存在を確認せず孤児ジョブを積んでいた問題を修正し、あわせて meta／fanfic／websearch／erotic_level／plan_cascade も作品が無ければ 404 を返すようにした（範囲生成は既に 404 だった）
 - Claude／Cursor が実装し、Muse が全 PR を精読＋統合ツリーでテスト検証。常設委任により版上げ・リリースは Muse が実施
 - テストは 482 件全緑（test_plan_state_from_code・test_revise_drop_outline・test_llm_call_log_ids・test_missing_work_jobs を追加）
+
+## 151. 入力の上限計算をローカルサーバーのコンテキスト長に合わせる（#73 段階2・#97）
+
+- ローカルの XeStrata では、プロンプトに載せる文脈量の上限（`ctx_budget_chars`）と末尾の参照量（`tail_chars`）を、設定の Context Window と `/slots` の `n_ctx` の小さい方で計算する（`effective_ctx_window`）。設定より小さい `--max-context` で起動していると、設定値のままでは入力上限が過大になるため。
+- `/slots` は既存の `llm.slots_status` を使い、結果はキャッシュされる。取得できないとき、モデル未ロード（n_ctx=0）、外部の接続先のときは設定値のままにする。
+- 出力の Max Tokens、外部 API の経路、課金ガードは変えていない。

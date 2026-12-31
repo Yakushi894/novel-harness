@@ -142,13 +142,36 @@ def design_max_tokens():
     return max_tokens("max_tokens_design", "MAX_TOKENS_DESIGN", 8192)
 
 
+def effective_ctx_window(configured=None):
+    """入力の上限計算に使う Context Window（#73 段階2・#97）。
+
+    ローカルの XeStrata では、設定値とサーバーの /slots が返す n_ctx の小さい方を使う。
+    設定より小さい --max-context で起動していると、設定値のままでは入力上限が過大になるため。
+    /slots を取れないとき（失敗・モデル未ロード・外部の接続先）は設定値のまま。
+    /slots の結果は llm.slots_status がキャッシュする。出力の Max Tokens や
+    外部 API の経路・課金ガードには使わない。
+    """
+    configured = ctx_window() if configured is None else configured
+    try:
+        st = llm.slots_status()
+    except Exception:
+        return configured
+    try:
+        n_ctx = int((st or {}).get("n_ctx") or 0)
+    except (TypeError, ValueError):
+        return configured
+    if n_ctx > 0:
+        return min(configured, n_ctx)
+    return configured
+
+
 def ctx_budget_chars(ctx=None):
     """プロンプトに載せる文脈（設定資料＋素材）の上限。1トークン≒1字で概算。"""
-    return max(6000, min(240000, (ctx or ctx_window()) // 2))
+    return max(6000, min(240000, effective_ctx_window(ctx) // 2))
 
 
 def tail_chars():
-    return max(800, min(6000, ctx_window() // 24))
+    return max(800, min(6000, effective_ctx_window() // 24))
 
 
 # ---------- 成果物まわり ----------
