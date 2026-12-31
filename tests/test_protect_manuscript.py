@@ -195,3 +195,79 @@ def test_failed_regen_before_any_save_keeps_generated(monkeypatch):
     pipeline._reset_after_job(w)
     assert _status(c) == "generated"
     assert _text(w, c, "draft") == "元の本文"
+
+
+# --- ローカルのストリームが途中で終わった場合 ---
+
+PART = 'data: {"choices":[{"delta":{"content":"途中まで"}}]}\n\n'
+STOP = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+DONE = "data: [DONE]\n\n"
+
+
+def _err(kind):
+    return "data: " + json.dumps({"error": {"type": kind, "message": "engine died"}}) + "\n\n" + DONE
+
+
+@pytest.fixture
+def serve(monkeypatch):
+    """渡した SSE を順に返すローカルサーバー。戻り値は受けた要求の数。"""
+    servers = []
+
+    def start(*bodies):
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]))
+                body = bodies[min(len(hits), len(bodies) - 1)]
+                hits.append(1)
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *a):
+                pass
+
+        sv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=sv.serve_forever, daemon=True).start()
+        servers.append(sv)
+        monkeypatch.setattr(llm, "MOCK", False)
+        monkeypatch.setattr(llm, "base_url", lambda: f"http://127.0.0.1:{sv.server_port}")
+        monkeypatch.setattr(llm, "_chat_url", lambda: f"http://127.0.0.1:{sv.server_port}/v1/chat/completions")
+        monkeypatch.setattr(llm, "retry_max", lambda: 1)
+        monkeypatch.setattr(llm, "_wait_before_retry", lambda s: None)
+        return hits
+
+    yield start
+    for sv in servers:
+        sv.shutdown()
+        sv.server_close()
+
+
+@pytest.mark.parametrize("broken", [PART + _err("server_error"), PART], ids=["error", "eof"])
+def test_broken_local_stream_is_retried(serve, broken):
+    hits = serve(broken, PART + STOP + DONE)
+    assert llm.chat("m", "s", "u", body=True) == "途中まで"
+    assert len(hits) == 2
+
+
+@pytest.mark.parametrize("broken", [PART + _err("server_error"), PART], ids=["error", "eof"])
+def test_broken_local_stream_fails_after_retries(serve, broken):
+    hits = serve(broken)
+    with pytest.raises(RuntimeError):
+        llm.chat("m", "s", "u", body=True)
+    assert len(hits) == 2
+
+
+def test_non_server_error_is_not_retried(serve):
+    hits = serve(PART + _err("structured_output_failed"))
+    with pytest.raises(RuntimeError, match="engine died"):
+        llm.chat("m", "s", "u", body=True)
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize("ending", [STOP, DONE], ids=["finish_reason", "done"])
+def test_either_end_marker_is_enough(serve, ending):
+    serve(PART + ending)
+    assert llm.chat("m", "s", "u", body=True) == "途中まで"
