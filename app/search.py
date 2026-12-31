@@ -176,16 +176,25 @@ def _site_parts(query, srcs, n=3, errors=None):
     return parts
 
 
-# 用語チェックが「見つからなかった」と「通信エラー」を見分けるための文言（#82）
+# 用語チェックが「見つからなかった」と「通信エラー」を見分けるための例外（#82）。
+# 既存の except RuntimeError 互換のため RuntimeError を継承する。
 LOOKUP_NOT_FOUND = "検索結果が得られませんでした"
 LOOKUP_NETWORK = "検索先との通信に失敗しました"
+
+
+class LookupNotFound(RuntimeError):
+    """辞典への問い合わせはできたが、ヒットが無かった。"""
+
+
+class LookupNetworkError(RuntimeError):
+    """見つからず、かつ辞典への問い合わせ自体が失敗した。"""
 
 
 def lookup_word(term):
     """単語の意味を調べ、用語メモのテキストを返す（調べる辞典は設定で選ぶ・#51）。
 
-    何も見つからなければ LOOKUP_NOT_FOUND を含む RuntimeError。
-    見つからず、かつ辞典への問い合わせ自体が失敗していれば LOOKUP_NETWORK（#82）。
+    何も見つからなければ LookupNotFound。
+    見つからず、かつ辞典への問い合わせ自体が失敗していれば LookupNetworkError（#82）。
     """
     srcs = enabled_sources()
     parts = [f"【用語】{term}"]
@@ -221,10 +230,14 @@ def lookup_word(term):
             for r in web:
                 parts.append(f"- {r['title']}：{r['snippet']}（{r['url']}）")
     if not found:
+        # 一部の辞典だけ失敗し、どこにもヒットが無いときは通信エラー側にする。
+        # ヒットが1件でもあれば、他辞典の失敗は無視して成功とする。
         if errors:
-            raise RuntimeError(f"{LOOKUP_NETWORK}。NAS のインターネット接続を確認してください。")
-        raise RuntimeError(f"{LOOKUP_NOT_FOUND}。NAS のインターネット接続や単語の表記、"
-                           "設定画面の「Web検索で調べる辞典」を確認してください。")
+            raise LookupNetworkError(
+                f"{LOOKUP_NETWORK}。NAS のインターネット接続を確認してください。")
+        raise LookupNotFound(
+            f"{LOOKUP_NOT_FOUND}。NAS のインターネット接続や単語の表記、"
+            "設定画面の「Web検索で調べる辞典」を確認してください。")
     return "\n".join(parts)
 
 

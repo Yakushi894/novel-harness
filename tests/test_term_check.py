@@ -145,7 +145,7 @@ def test_comm_error_retries_same_term_on_next_check(monkeypatch):
     def resolve(work, term):
         looked.append(term)
         if state["fail"]:
-            raise RuntimeError(pipeline.search.LOOKUP_NETWORK)
+            raise pipeline.search.LookupNetworkError(pipeline.search.LOOKUP_NETWORK)
         return f"【用語】{term}\n（モック）", True
 
     _extract_and_resolve(monkeypatch, "量子もつれ｜専門用語", resolve)
@@ -172,7 +172,8 @@ def test_not_found_term_is_not_searched_again(monkeypatch):
 
     def resolve(work, term):
         looked.append(term)
-        raise RuntimeError(pipeline.search.LOOKUP_NOT_FOUND + "。単語の表記を確認してください。")
+        raise pipeline.search.LookupNotFound(
+            pipeline.search.LOOKUP_NOT_FOUND + "。単語の表記を確認してください。")
 
     _extract_and_resolve(monkeypatch, "架空語xyz｜専門用語", resolve)
     w = _work_with_everything()

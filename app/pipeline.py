@@ -2256,7 +2256,7 @@ def term_fail_counts(work):
 
 def _term_not_found(exc):
     """検索はできたがヒットが無かった（従来どおり確認済みにして再検索しない）。"""
-    return search.LOOKUP_NOT_FOUND in str(exc)
+    return isinstance(exc, search.LookupNotFound)
 
 
 # 用語チェックで受け付ける「種類」（#52 B）。これ以外の種類・書式の崩れた行は捨てる
@@ -2359,6 +2359,8 @@ def run_term_check(work, force=False):
                 checked.append(t)
                 fail_counts.pop(t, None)
                 continue
+            # 通信エラー以外（用語DBへの書き込み失敗など）もここに来る。原因調査用に残す
+            print(f"[novel-harness] 用語検索に失敗: {t}: {e}", flush=True)
             n = int(fail_counts.get(t, 0) or 0) + 1
             fail_counts[t] = n
             if n >= TERM_FAIL_MAX:
@@ -2374,7 +2376,8 @@ def run_term_check(work, force=False):
         (added if is_new else cached).append(t)
     db.set_setting(f"work:{work['id']}:checked_terms", json.dumps(checked, ensure_ascii=False))
     db.set_setting(f"work:{work['id']}:term_fail_counts", json.dumps(fail_counts, ensure_ascii=False))
-    # 通信エラーで未確認の語が残っている間はハッシュを保存せず、自動の再実行でも調べ直す（#82）
+    # 通信エラーで未確認の語が残っている間はハッシュを保存せず、自動の再実行でも調べ直す（#82）。
+    # その間は用語抽出の llm.chat も再実行される。失敗上限で収束するが、外部接続先では呼び出しが増える
     if not pending_fail:
         db.set_setting(hkey, digest)
     if added:
