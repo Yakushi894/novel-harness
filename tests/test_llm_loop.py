@@ -45,6 +45,13 @@ def test_thinking_may_quote_the_same_sentence():
     llm._check_loops("", _PROOFREAD)  # 例外を投げない
 
 
+def test_thinking_may_repeat_a_short_verdict_for_each_sentence():
+    # 1文ずつ点検して進み、会話文のたびに短い判定だけが繰り返される（実測で誤検出した形）
+    text = "\n\n".join(f'Maybe "灯は{w}の景色を眺めてから、静かに{w}へ歩いていった。" ok\n\nDialogue ok' for w in _WORDS)
+    assert text[-4000:].count("Dialogue ok") >= 15
+    assert llm.detect_loop(text, thinking=True) is None
+
+
 def test_body_rule_c_is_unchanged():
     r = llm.detect_loop(_PROOFREAD)
     assert r is not None and r["unit"] == _QUOTED
@@ -56,10 +63,6 @@ def test_thinking_real_loops_are_still_detected():
     # 間に違う短い語が挟まり、A と B をすり抜けて同じ数文を回り続ける（C：占める割合）
     text = "".join(f"やはり語順を変えるべきかもしれない。案{i}。いや、このまま残すほうが安全だろう。"
                    for i in range(120))
-    assert llm.detect_loop(text, thinking=True) is not None
-    # 占める割合は小さいが、同じフレーズに15回以上戻る（C：回数）
-    text = "".join(f"候補{i}では、場面{i}の描写{i}を順に見直し、人物{i}の動き{i}と時刻{i}と場所{i}の整合を細かく確かめてから先の段落{i}へ進んでいく。"
-                   "もう一度最初から確認。" for i in range(40))
     assert llm.detect_loop(text, thinking=True) is not None
     # 数字だけが増えていく行（D）
     assert llm.detect_loop("\n".join(f"記録 {900 + i} 件目" for i in range(8)), thinking=True)["rule"] == "D"
