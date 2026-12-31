@@ -612,8 +612,16 @@ def job_cancel(job_id: int):
     row = db.one("SELECT work_id FROM jobs WHERE id=?", (job_id,))
     # 実行中・待機中だけを停止にする。古い画面の「取消」で、完了・失敗済みの
     # 履歴が cancelled に書き換わらないようにする（#22）
-    db.run("UPDATE jobs SET status='cancelled', updated_at=? "
-           "WHERE id=? AND status IN ('queued','running')", (db.now(), job_id))
+    # 待機中だけを先に止める。取り消し時点でまだ queued なら、ワーカーは
+    # 状態を戻さないので、ここで作品の状態を進み具合へ戻す（#83）
+    cancelled_queued = db.run_count(
+        "UPDATE jobs SET status='cancelled', updated_at=? "
+        "WHERE id=? AND status='queued'", (db.now(), job_id))
+    if not cancelled_queued:
+        db.run("UPDATE jobs SET status='cancelled', updated_at=? "
+               "WHERE id=? AND status='running'", (db.now(), job_id))
+    elif row:
+        pipeline.restore_stage_if_idle(row["work_id"])
     return RedirectResponse(f"/works/{row['work_id']}" if row else "/", status_code=303)
 
 
