@@ -4,7 +4,9 @@
 GUI からコンテナを起動しただけでも、後から画面で設定できるようにするため。
 
 生成は原則ストリーミングで受け、本文・thinking の繰り返しループを生成中に
-検出したら即座に接続を切って LoopDetectedError で異常終了する（v1.13〜）。
+検出したら即座に接続を切る（v1.13〜）。ループ検出時は設定 loop_retry_max
+（既定1）まで同じ入力で作り直し、回数を使い切ったら LoopDetectedError で
+異常終了する（#144。通信断リトライとは別枠）。
 ストリーミング非対応のサーバーでは従来の一括受信に自動でフォールバックし、
 そちらでも受信後に同じループ検査を行う。
 """
@@ -81,6 +83,10 @@ CANCEL_CHECK = contextvars.ContextVar("nh_cancel_check", default=None)
 # chars_received, phase)。お知らせへの表示に使う。
 RETRY_NOTICE = contextvars.ContextVar("nh_retry_notice", default=None)
 
+# ループ検出で作り直すときの通知（#144）。通信断リトライとは別枠。
+# 呼び出し形式：LOOP_RETRY_NOTICE(attempt, max_retries, phase)。
+LOOP_RETRY_NOTICE = contextvars.ContextVar("nh_loop_retry_notice", default=None)
+
 # 現在の処理フェーズの通知先（pipeline が import 時に一度だけ設定する）。
 # chat(phase=...) で渡された「第N章 本文を生成中」等のラベルと状態
 # （prefill=読み込み中／gen=生成中／wait=一括受信の応答待ち）を、対象
@@ -125,6 +131,7 @@ class LoopDetectedError(RuntimeError):
 
     where: "本文" / "thinking"、unit: 繰り返し単位の抜粋、repeats: 推定繰り返し回数、
     chars: 検出時点の累積文字数、content_text / think_text: 検出時点の全文（ログ用）。
+    rule: detect_loop のルール（A〜D。不明なら None）。
     saved_log: pipeline 側でログ成果物を保存済みなら True（二重保存防止）。
     """
 
@@ -133,6 +140,7 @@ class LoopDetectedError(RuntimeError):
         self.unit = info.get("unit", "")
         self.repeats = info.get("repeats", 0)
         self.chars = info.get("chars", 0)
+        self.rule = info.get("rule") or None
         self.content_text = content_text or ""
         self.think_text = think_text or ""
         self.saved_log = False
@@ -208,7 +216,7 @@ def detect_loop(text, thinking=False):
         run = run + 1 if u == prev else 1
         prev = u
         if run >= 6:
-            return {"unit": u, "repeats": run, "chars": len(text)}
+            return {"rule": "A", "unit": u, "repeats": run, "chars": len(text)}
     # C) 短いフレーズの高頻度再出現（鍵括弧内も区切りに含める）
     counts = {}
     for s in re.split(r"[。！？\n「」『』]", tail):
@@ -221,7 +229,7 @@ def detect_loop(text, thinking=False):
         share = sum(len(s) * c for s, c in repeated.items()) / len(tail)
         if (not thinking or share >= _THINK_REPEAT_SHARE
                 or repeated[unit] >= _THINK_REPEAT_COUNT):
-            return {"unit": unit, "repeats": repeated[unit], "chars": len(text)}
+            return {"rule": "C", "unit": unit, "repeats": repeated[unit], "chars": len(text)}
     # B) 周期的な繰り返し（末尾区間が p 字シフトした自分自身と一致）
     n = len(text)
     for length in (2400, 1600, 800):
@@ -232,7 +240,7 @@ def detect_loop(text, thinking=False):
             if length < p * 4 or n - length - p < 0:
                 continue
             if seg == text[-length - p:-p]:
-                return {"unit": text[-p:], "repeats": max(2, length // p),
+                return {"rule": "B", "unit": text[-p:], "repeats": max(2, length // p),
                         "chars": len(text)}
     return None
 
@@ -290,6 +298,23 @@ def retry_max():
     return _retry_int("llm_retry_max", 2)
 
 
+def loop_retry_max():
+    """ループ検出時の作り直し最大回数（#144、設定 loop_retry_max、既定1。0で無効）。"""
+    return _retry_int("loop_retry_max", 1)
+
+
+def _loop_retry_limit():
+    """実際に使うループ作り直し回数。課金モデルでは通信断リトライと同様に最大1回。"""
+    n = loop_retry_max()
+    try:
+        pid = providers.active_provider_id()
+        if providers.is_external(pid) and providers.is_billable(pid, current_model()):
+            return min(n, 1)
+    except Exception:
+        pass
+    return n
+
+
 def retry_wait(attempt):
     """attempt 回目の再試行までの待ち秒（#6）。
 
@@ -307,7 +332,8 @@ def _is_retryable(e):
 
     httpx.TimeoutException は HTTPError のサブクラスだが、長時間待った
     タイムアウトまで再試行しないよう明示的に除外する。ループ検出と
-    ユーザーの停止も再試行しない。
+    ユーザーの停止も、この通信断リトライでは再試行しない
+    （ループの作り直しは loop_retry_max の別枠・#144）。
     """
     if isinstance(e, (JobCancelledError, LoopDetectedError)):
         return False
@@ -380,7 +406,8 @@ def _call_log_start(phase, system, user):
     rec = {"t0": t0, "path": path, "phase": phase,
            "input_chars": len(system or "") + len(user or ""),
            "attempts": 0, "attempt_t0": t0,
-           "first_token_at": None, "responses": []}
+           "first_token_at": None, "responses": [],
+           "loop_retries": 0, "loop_err": None}
     _CALL_REC.set(rec)
     return rec
 
@@ -527,9 +554,17 @@ def _call_log_finish(rec, model, ok, error=None):
             "discarded_completion_tokens": discarded,
             "finish_reason": finish,
             "ok": ok,
+            "loop_retries": rec.get("loop_retries") or 0,
         }
         if error:
             row["error"] = error
+        loop_err = rec.get("loop_err")
+        if (not ok) and isinstance(loop_err, LoopDetectedError):
+            # ループ失敗時だけ、検出箇所と文字数を残す（#144）。既存フィールドは変えない
+            row["loop_where"] = loop_err.where
+            row["loop_rule"] = loop_err.rule
+            row["content_chars"] = len(loop_err.content_text or "")
+            row["thinking_chars"] = len(loop_err.think_text or "")
         line = json.dumps(row, ensure_ascii=False) + "\n"
         with _CALL_LOG_LOCK:
             d = os.path.dirname(path)
@@ -891,8 +926,9 @@ def _chat_streaming(payload, model, max_tokens, timeout_s, progress=None,
                         if _cancel_requested():
                             raise JobCancelledError("ユーザーにより停止されました")
     except LoopDetectedError:
-        if not strict:
-            _report_partial()  # 止めた時点までの生成量も計測ログと使用量に残す（#144）
+        # 途中までの使用量を計測ログと USAGE_SINK に残してから投げる（#144）。
+        # 外部（strict）でも同じ _chat_streaming を通るので、ここで記録する
+        _report_partial()
         raise
     except (_StreamUnsupported, JobCancelledError, ExternalAPIError):
         raise
@@ -1502,20 +1538,76 @@ _TRANSPORTS = {"local": _transport_local, "zai": _transport_external,
                "sakura": _transport_external, "compat": _transport_external}
 
 
+def _note_loop_failure(err):
+    rec = _CALL_REC.get()
+    if rec is not None:
+        rec["loop_err"] = err
+
+
+def _with_loop_retry(call, phase=None):
+    """ループ検出時に同じ入力で作り直す（#144）。通信断リトライとは別枠。
+
+    待ち時間は入れない。JobCancelledError は作り直さず直ちに伝える。
+    回数を使い切ったら最後の LoopDetectedError をそのまま投げ、pipeline の
+    save_loop_log など既存の後始末が最終失敗の内容で動くようにする。
+    """
+    max_retries = _loop_retry_limit()
+    attempt = 0
+    while True:
+        try:
+            out = call()
+            rec = _CALL_REC.get()
+            if rec is not None:
+                rec["loop_err"] = None  # 作り直しで回復したら失敗情報は残さない
+            return out
+        except JobCancelledError:
+            raise
+        except LoopDetectedError as e:
+            _note_loop_failure(e)
+            if attempt >= max_retries:
+                raise
+            if _cancel_requested():
+                rec = _CALL_REC.get()
+                if rec is not None:
+                    rec["loop_err"] = None  # 停止はループ失敗として記録しない
+                raise JobCancelledError("ユーザーにより停止されました")
+            attempt += 1
+            rec = _CALL_REC.get()
+            if rec is not None:
+                rec["loop_retries"] = attempt
+            notice = LOOP_RETRY_NOTICE.get()
+            if notice:
+                try:
+                    notice(attempt, max_retries, phase)
+                except Exception:
+                    pass
+            # 通信断リトライと同じく、次の試行の前に thinking とフェーズを戻す
+            LAST_THINKING.set("")
+            _phase_report("prefill")
+
+
 def chat(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=3600.0,
          progress=None, window=None, body=False, phase=None):
     """chat 1回分の計測を記録してから本体（_chat_impl）を呼ぶ（#73 段階1）。
 
-    本体の引数・戻り値・例外はそのまま通す。
+    本体の引数・戻り値・例外はそのまま通す。ループ検出時は loop_retry_max まで
+    同じ入力で作り直す（#144）。
     """
     rec = _call_log_start(phase, system, user)
+
+    def _run():
+        return _with_loop_retry(
+            lambda: _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
+                               progress=progress, window=window, body=body, phase=phase),
+            phase=phase)
+
     if rec is None:
-        return _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
-                          progress=progress, window=window, body=body, phase=phase)
+        return _run()
     try:
-        out = _chat_impl(model, system, user, max_tokens, temperature, timeout_s,
-                         progress=progress, window=window, body=body, phase=phase)
+        out = _run()
     except BaseException as e:
+        if isinstance(e, LoopDetectedError):
+            _note_loop_failure(e)
         _call_log_finish(rec, model, False, error=type(e).__name__)
         raise
     _call_log_finish(rec, model, True)
@@ -1526,8 +1618,9 @@ def _chat_impl(model, system, user, max_tokens=8192, temperature=0.8, timeout_s=
                progress=None, window=None, body=False, phase=None):
     """1回のチャット補完を行い、本文テキストを返す。model=None/'auto' ならロード中モデルを使う。
 
-    本文または thinking が繰り返しループに入った場合は LoopDetectedError で
-    異常終了する（生成中のストリーミング検査＋受信後の検査）。
+    本文または thinking が繰り返しループに入った場合は LoopDetectedError を
+    投げる（生成中のストリーミング検査＋受信後の検査）。作り直しは chat() 側
+    の loop_retry_max が担当する（#144）。
     progress があれば、生成中に (本文の途中経過, thinking の途中経過) を逐次通知する
     （逐次表示・ライブ状態の保存用。呼び出し側で間引くこと）。
     各呼び出しは独立した文脈（別スレッド）で実行されるため、出力上限は対象

@@ -25,8 +25,9 @@ def _reset(monkeypatch):
     _clear()
     monkeypatch.setattr(llm, "MOCK", False)
     monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
-    for cv in (llm.RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK, llm.TRUNCATION_NOTICE,
-               llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE, llm.FALLBACK_NOTICE):
+    for cv in (llm.RETRY_NOTICE, llm.LOOP_RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK,
+               llm.TRUNCATION_NOTICE, llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE,
+               llm.FALLBACK_NOTICE):
         cv.set(None)
     providers.unpin()
     yield

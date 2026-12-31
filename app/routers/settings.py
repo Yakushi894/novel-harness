@@ -360,10 +360,11 @@ def settings_form(err: str = ""):
     <div class='row'><label class='switch'><input type='checkbox' name='design_no_truncate' value='1' {'checked' if db.get_setting('design_no_truncate', '1') != '0' else ''}><span class='sl'></span></label>生成指示書・文書解析の打ち切り防止（ONなら Context Window の90%まで使い、実際の上限はサーバー側がプロンプト分を差し引いて自動調整します。OFFなら上の入力値が上限）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='loop_detect' value='1' {'checked' if db.get_setting('loop_detect', '1') != '0' else ''}><span class='sl'></span></label>ループ検出（ONなら、同じ文やフレーズが異常に繰り返される生成を自動で止めます。「よし、今日もがんばろう」のような決め台詞の繰り返しで誤って止まる場合はOFFにしてください）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='loop_body_only' value='1' {'checked' if db.get_setting('loop_body_only', '0') == '1' else ''}><span class='sl'></span></label>ループ検出は本文のみに適用（ONなら、状態シート・概要・計画などの構造化出力では検出しません。対象は本文生成・続き書き・2次修正だけになります）</div>
+    {_num_row('ループ検出：作り直しの最大回数', 'loop_retry_max', llm.loop_retry_max(), 'ループを検出したとき、同じ入力で作り直す最大回数です（既定1）。0で無効。通信断リトライとは別枠で、待ち時間はありません。回数を使い切ると従来どおり異常終了し、異常終了ログを残します。課金モデルでは最大1回に抑えます')}
     <div class='row'><label class='switch'><input type='checkbox' name='drop_source_after_analysis' value='1' {'checked' if db.get_setting('drop_source_after_analysis', '0') == '1' else ''}><span class='sl'></span></label>続き物で、解析後は展開計画と2次修正の入力から既存文書の全文を外す（既定OFF。初期文書解析の結果があるときだけ外します。#97 D）</div>
     <div class='row'><label class='switch'><input type='checkbox' name='parser_retry' value='1' {'checked' if db.get_setting('parser_retry', '1') != '0' else ''}><span class='sl'></span></label>概要・展開計画の形式崩れを自動で再試行（ONなら、章概要や展開計画の形式が崩れて読み取れなかったときに、形式を指定して最大2回まで自動で生成し直します。回復系の呼び出しは不足分の補完と合わせて1ジョブ3回までです）</div>
     {_num_row('用語チェック：1回に調べる語の上限', 'term_check_max', pipeline.term_check_max(), '工程の開始時と手動の用語チェックで、1回に Web検索する語の上限です（1〜20、既定5）')}
-    {_num_row('通信断リトライ：最大回数', 'llm_retry_max', llm.retry_max(), '推論サーバーとの一時的な通信断（接続失敗・途中切断・502/503/504）でジョブを即失敗にせず、自動で再試行する最大回数です。0で無効。タイムアウトとループ検出は再試行しません')}
+    {_num_row('通信断リトライ：最大回数', 'llm_retry_max', llm.retry_max(), '推論サーバーとの一時的な通信断（接続失敗・途中切断・502/503/504）でジョブを即失敗にせず、自動で再試行する最大回数です。0で無効。タイムアウトはこの枠では再試行しません。ループ検出の作り直しは上の「ループ検出：作り直しの最大回数」です')}
     {_num_row('通信断リトライ：待ち秒（1回目）', 'llm_retry_wait_1', llm.retry_wait(1), '1回目の再試行までの待ち時間（秒）。推論サーバーの再起動やモデル読み込みには数分かかるため長めが既定です。待機中も停止ボタンは効きます')}
     {_num_row('通信断リトライ：待ち秒（2回目以降）', 'llm_retry_wait_2', llm.retry_wait(2), '2回目以降の再試行までの待ち時間（秒）')}
     {_num_row('Max Tokens：本文生成（1次出力）', 'max_tokens_chapter', pipeline.body_max_tokens(), '本文生成は別スレッド実行のため、実行時は Context Window の80%を自動使用します（表示値は実行値です）。思考トークンも内数です')}
@@ -486,6 +487,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   show_fanfic_button: str = Form(""),
                   design_no_truncate: str = Form(""),
                   loop_detect: str = Form(""), loop_body_only: str = Form(""),
+                  loop_retry_max: str = Form(""),
                   parser_retry: str = Form(""),
                   drop_source_after_analysis: str = Form(""),
                   term_check_max: str = Form(""),
@@ -580,6 +582,7 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
         "max_tokens_revise": max_tokens_revise, "temperature": temperature,
         "reasoning_budget_tokens": reasoning_budget_tokens,
         "term_check_max": term_check_max, "llm_retry_max": llm_retry_max,
+        "loop_retry_max": loop_retry_max,
         "llm_retry_wait_1": llm_retry_wait_1, "llm_retry_wait_2": llm_retry_wait_2,
     }
     # Context Window が変わったら、各 Max Tokens を比率で自動再配置する。
@@ -595,7 +598,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
         if not val:
             # 通信断リトライは従来どおり、空欄で既定値に戻す。
             # それ以外の欄（思考予算を含む）は空欄なら変更しない。
-            if key in ("llm_retry_max", "llm_retry_wait_1", "llm_retry_wait_2"):
+            if key in ("llm_retry_max", "llm_retry_wait_1", "llm_retry_wait_2",
+                       "loop_retry_max"):
                 db.set_setting(key, "")
             continue
         if _valid_number(key, val):
@@ -620,6 +624,7 @@ NUMERIC_SETTINGS = {
     "reasoning_budget_tokens": ("思考予算 reasoning_budget_tokens", "int", 0, None),
     "term_check_max": ("用語チェック：1回に調べる語の上限", "int", 1, 20),
     "llm_retry_max": ("通信断リトライ：最大回数", "int", 0, None),
+    "loop_retry_max": ("ループ検出：作り直しの最大回数", "int", 0, None),
     "llm_retry_wait_1": ("通信断リトライ：待ち秒（1回目）", "int", 0, None),
     "llm_retry_wait_2": ("通信断リトライ：待ち秒（2回目以降）", "int", 0, None),
 }

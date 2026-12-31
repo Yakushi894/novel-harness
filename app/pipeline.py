@@ -2507,6 +2507,12 @@ def _retry_notice_text(attempt, total, wait_s, chars, phase):
             f"（{attempt}/{total}、切断までに約{chars}文字受信、{wait_s}秒後に再試行）")
 
 
+def _loop_retry_notice_text(attempt, total, phase):
+    """ループ検出時の作り直しお知らせ文（#144、llm.LOOP_RETRY_NOTICE から呼ばれる）。"""
+    label = phase or "生成"
+    return f"{label}：ループを検出したため作り直し中（{attempt}/{total}）"
+
+
 def _truncation_notice_text(phase, chars, reason="length"):
     """本文系の出力が途中まで切れたときのお知らせ文（#41 仕様34・#59）。"""
     label = phase or "生成"
@@ -3227,6 +3233,9 @@ def worker_loop():
                 llm.RETRY_NOTICE.set((lambda w: lambda attempt, total, wait_s, chars, phase:
                                       add_notice(w, _retry_notice_text(
                                           attempt, total, wait_s, chars, phase)))(work))
+                llm.LOOP_RETRY_NOTICE.set((lambda w: lambda attempt, total, phase:
+                                           add_notice(w, _loop_retry_notice_text(
+                                               attempt, total, phase)))(work))
                 llm.TRUNCATION_NOTICE.set((lambda w: lambda phase, chars, reason="length":
                                            add_notice(w, _truncation_notice_text(phase, chars, reason)))(work))
                 llm.CONGESTION_NOTICE.set((lambda w: lambda attempt, total, wait_s, err, phase:
@@ -3296,6 +3305,7 @@ def worker_loop():
                 llm.USAGE_SINK.set(None)
                 llm.CANCEL_CHECK.set(None)
                 llm.RETRY_NOTICE.set(None)
+                llm.LOOP_RETRY_NOTICE.set(None)
                 llm.TRUNCATION_NOTICE.set(None)
                 llm.CONGESTION_NOTICE.set(None)
                 llm.FALLBACK_NOTICE.set(None)

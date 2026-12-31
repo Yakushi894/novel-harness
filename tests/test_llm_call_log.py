@@ -183,8 +183,9 @@ def transport_env(monkeypatch):
     monkeypatch.setattr(llm, "retry_max", lambda: 2)
     monkeypatch.setattr(llm, "_wait_before_retry", lambda s: None)
     tokens = []
-    for cv in (llm.RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK, llm.TRUNCATION_NOTICE,
-               llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE, llm.FALLBACK_NOTICE):
+    for cv in (llm.RETRY_NOTICE, llm.LOOP_RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK,
+               llm.TRUNCATION_NOTICE, llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE,
+               llm.FALLBACK_NOTICE):
         tokens.append((cv, cv.set(None)))
     yield
     providers.unpin()
@@ -371,6 +372,7 @@ class _LoopSSE(_SSE):
 
 def test_loop_failure_keeps_token_counts(log_path, transport_env, monkeypatch):
     """ループ検出で止めた呼び出しも、止めた時点までの生成量を記録する（#144）。"""
+    monkeypatch.setattr(llm, "loop_retry_max", lambda: 0)  # 作り直しなしで1回分の記録を見る
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _LoopSSE)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:

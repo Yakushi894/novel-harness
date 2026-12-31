@@ -23,8 +23,9 @@ def _reset(monkeypatch):
     monkeypatch.setattr(llm, "MOCK", False)
     monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
     monkeypatch.setattr(llm, "_wait_before_retry", lambda s: None)
-    for cv in (llm.RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK, llm.TRUNCATION_NOTICE,
-               llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE, llm.FALLBACK_NOTICE):
+    for cv in (llm.RETRY_NOTICE, llm.LOOP_RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK,
+               llm.TRUNCATION_NOTICE, llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE,
+               llm.FALLBACK_NOTICE):
         cv.set(None)
     providers.unpin()
     yield
@@ -147,6 +148,19 @@ def test_paid_model_disconnect_retry_is_at_most_once(monkeypatch):
         llm.chat("auto", "s", "u")
     assert len(calls) == 2  # 設定の5回より優先して最大1回
     db.run("DELETE FROM settings WHERE key='llm_retry_max'")
+
+
+def test_paid_model_loop_retry_is_at_most_once(monkeypatch):
+    _paid()
+    db.set_setting("loop_retry_max", "5")
+    sent = "彼は扉の前で立ち止まり、深く息を吸ってから、静かにノブへ手を伸ばした。"
+    loop = FakeResp(200, _sse({"choices": [{"delta": {"content": sent * 20}}]}))
+    calls = _install(monkeypatch, [loop, loop, _ok("三")])
+    with pytest.raises(llm.LoopDetectedError):
+        llm.chat("auto", "s", "u")
+    assert len(calls) == 2  # 設定の5回より優先して最大1回
+    assert _usage()[0] == 2  # 作り直しも送信回数に数える
+    db.run("DELETE FROM settings WHERE key='loop_retry_max'")
 
 
 def test_limit_stops_disconnect_retry(monkeypatch):

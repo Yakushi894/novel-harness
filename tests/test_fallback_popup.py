@@ -25,8 +25,9 @@ def _reset(monkeypatch):
     monkeypatch.setattr(llm, "retry_wait", lambda attempt: 0)
     waits = []
     monkeypatch.setattr(llm, "_wait_before_retry", lambda s: waits.append(s))
-    for cv in (llm.RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK, llm.TRUNCATION_NOTICE,
-               llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE, llm.FALLBACK_NOTICE):
+    for cv in (llm.RETRY_NOTICE, llm.LOOP_RETRY_NOTICE, llm.CANCEL_CHECK, llm.USAGE_SINK,
+               llm.TRUNCATION_NOTICE, llm.MODEL_OVERRIDE, llm.FALLBACK, llm.CONGESTION_NOTICE,
+               llm.FALLBACK_NOTICE):
         cv.set(None)
     providers.unpin()
     yield waits
