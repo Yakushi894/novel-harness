@@ -1,4 +1,4 @@
-"""Chat 通知：HTTP エラー応答（4xx/5xx）を成功としてログに残さないこと。"""
+"""Chat 通知：HTTP エラー応答（3xx/4xx/5xx）と本文の success: false を成功としてログに残さないこと。"""
 import pytest
 
 import db
@@ -63,8 +63,6 @@ def test_exception_is_still_logged_as_error(monkeypatch, capsys):
 
 
 
-
-
 def test_redirect_status_is_not_success(monkeypatch, capsys):
     _setup(monkeypatch, 302)
     notify.notify("テスト通知")
@@ -89,3 +87,13 @@ def test_http_200_with_success_true_is_success(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "[notify] テスト通知" in out
     assert "[notify:error]" not in out
+
+
+def test_success_false_logs_error_code(monkeypatch, capsys):
+    db.set_setting("chat_webhook_url", "http://chat.example.invalid/webhook?token=SECRET")
+    monkeypatch.setattr(notify.httpx, "post",
+                        lambda *a, **k: _Resp(200, {"success": False, "error": {"code": 117}}))
+    notify.notify("テスト通知")
+    out = capsys.readouterr().out
+    assert "success: false（code=117）" in out
+    assert "SECRET" not in out

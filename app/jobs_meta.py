@@ -36,3 +36,18 @@ CHAPTER_JOB_LABELS = {k: ALL_JOB_LABELS[k] for k in (
     "revise_more", "revise_append", "expand_plan_one", "plan_design",
     "outline_chapter")}
 CHAPTER_JOB_KINDS = tuple(CHAPTER_JOB_LABELS)
+
+
+def search_term_label(payload):
+    """search_term ジョブの表示名。payload の mode で用語検索とキャラクター検索を分ける。
+
+    payload は JSON 文字列でも dict でもよい。壊れている・dict でない場合は用語検索。
+    """
+    import json
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload or "{}")
+        except ValueError:
+            payload = None
+    mode = payload.get("mode") if isinstance(payload, dict) else None
+    return "キャラクター検索" if mode == "character" else "用語検索"

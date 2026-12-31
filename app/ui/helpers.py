@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import db
 import llm
 import pipeline
-from jobs_meta import ALL_JOB_LABELS, CHAPTER_JOB_LABELS
+from jobs_meta import ALL_JOB_LABELS, CHAPTER_JOB_LABELS, search_term_label
 from ui.layout import (_phase_text, model_caption_html,
                        esc, fmt_dur)
 
@@ -214,7 +214,7 @@ def _job_label(j) -> str:
     キャラクター検索の両方に使われるので、payload の mode で表示名を分ける。
     """
     if j["kind"] == "search_term":
-        return "キャラクター検索" if _job_payload(j).get("mode") == "character" else "用語検索"
+        return search_term_label(j["payload"])
     return ALL_JOB_LABELS.get(j["kind"], j["kind"])
 
 

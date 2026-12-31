@@ -37,13 +37,27 @@ def _provider_suffix() -> str:
         return ""
 
 
-def _body_says_failure(r) -> bool:
-    """応答本文が JSON で success が false なら失敗とみなす。JSON でなければ判定しない。"""
+def _body_failure_code(r):
+    """応答本文が JSON で success が false なら (True, error.code)、そうでなければ (False, None)。
+
+    JSON でなければ判定しない。error.code はログ用（URL やトークンは含まない）。
+    """
     try:
         data = r.json()
-    except Exception:
-        return False
-    return isinstance(data, dict) and data.get("success") is False
+    except ValueError:
+        return False, None
+    if not (isinstance(data, dict) and data.get("success") is False):
+        return False, None
+    err = data.get("error")
+    code = err.get("code") if isinstance(err, dict) else None
+    if isinstance(code, bool) or not isinstance(code, (int, str)):
+        code = None
+    return True, code
+
+
+def _body_says_failure(r) -> bool:
+    """応答本文が JSON で success が false なら失敗とみなす。JSON でなければ判定しない。"""
+    return _body_failure_code(r)[0]
 
 
 def notify(text: str) -> None:
@@ -63,9 +77,10 @@ def notify(text: str) -> None:
             # Synology Chat がエラーを返しても例外にはならないため、状態コードで失敗を判定する。
             # URL（トークン入り）はログに出さない
             print(f"[notify:error] HTTP {r.status_code} / {text}", flush=True)
-        elif _body_says_failure(r):
+        elif (failure := _body_failure_code(r))[0]:
             # Synology Chat は HTTP 200 でも本文が {"success": false} のことがある
-            print(f"[notify:error] 応答が success: false / {text}", flush=True)
+            code = f"（code={failure[1]}）" if failure[1] is not None else ""
+            print(f"[notify:error] 応答が success: false{code} / {text}", flush=True)
         else:
             print(f"[notify] {text}", flush=True)
     except Exception as e:  # 通知失敗で工程を止めない

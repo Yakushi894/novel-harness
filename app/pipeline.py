@@ -2497,7 +2497,7 @@ def add_notice(work, body):
 
 # お知らせ用の工程名は jobs_meta が正本（#8。range_generate の文言は
 # 画面側「範囲指定の生成（概要＋本文）」に統一した）
-from jobs_meta import NOTICE_JOB_LABELS
+from jobs_meta import NOTICE_JOB_LABELS, search_term_label
 
 
 def _retry_notice_text(attempt, total, wait_s, chars, phase):
@@ -3237,12 +3237,8 @@ def worker_loop():
             llm._PHASE_WID.set(job["work_id"])
             label = NOTICE_JOB_LABELS.get(job["kind"], job["kind"])
             if job["kind"] == "search_term":
-                # 用語検索とキャラクター検索で同じ種別を使う（#123 の履歴表示と同じ分け方）
-                try:
-                    _mode = json.loads(job.get("payload") or "{}").get("mode")
-                except (ValueError, AttributeError):
-                    _mode = None
-                label = "キャラクター検索" if _mode == "character" else "用語検索"
+                # 用語検索とキャラクター検索で同じ種別を使う（表示名は jobs_meta が正本）
+                label = search_term_label(job.get("payload"))
             if work:
                 add_notice(work, f"「{label}」を開始しました。生成中です"
                                  f"（キューの残り：{_queue_left(work['id'])}件）")
