@@ -445,11 +445,16 @@ RESERVED_SOURCE_UPLOAD_PREFIX = "upload_"
 
 
 def is_reserved_source_name(name: str) -> bool:
-    """アプリが source/ に書くファイル名か（解析結果・用語メモ・キャラクター資料）。"""
+    """アプリが source/ に書くファイル名か（解析結果・用語メモ・キャラクター資料）。
+
+    大文字小文字を区別しないファイルシステムでも同じ実体になるため、
+    比較は小文字に揃える。
+    """
+    n = name.lower()
     return (
-        name == ANALYSIS_SOURCE_NAME
-        or name.startswith(GLOSSARY_SOURCE_PREFIX)
-        or name.startswith(CHARACTER_SOURCE_PREFIX)
+        n == ANALYSIS_SOURCE_NAME.lower()
+        or n.startswith(GLOSSARY_SOURCE_PREFIX.lower())
+        or n.startswith(CHARACTER_SOURCE_PREFIX.lower())
     )
 
 

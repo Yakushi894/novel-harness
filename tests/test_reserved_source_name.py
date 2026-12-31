@@ -37,6 +37,10 @@ def test_safe_source_name_avoids_reserved_app_names():
     assert pipeline.safe_source_name("analysis.txt") == "upload_analysis.txt"
     assert pipeline.safe_source_name("character_x.txt") == "upload_character_x.txt"
     assert pipeline.safe_source_name("glossary_foo.txt") == "upload_glossary_foo.txt"
+    # 大文字小文字を区別しないファイルシステムでも予約名と衝突しない
+    assert pipeline.safe_source_name("Analysis.txt") == "upload_Analysis.txt"
+    assert pipeline.safe_source_name("Glossary_x.txt") == "upload_Glossary_x.txt"
+    assert pipeline.safe_source_name("Character_x.txt") == "upload_Character_x.txt"
     # 予約名でない素材はそのまま
     assert pipeline.safe_source_name("原稿.txt") == "原稿.txt"
     assert pipeline.safe_source_name("analysis_notes.txt") == "analysis_notes.txt"
@@ -88,3 +92,32 @@ def test_upload_character_name_is_renamed():
     assert len(sources) == 1
     assert os.path.basename(sources[0]["path"]) == "upload_character_x.txt"
     assert pipeline.read_text(sources[0]["path"]) == SOURCE_TEXT
+
+
+def test_upload_glossary_name_is_renamed():
+    w = make_work()
+    _upload(w, "glossary_foo.txt")
+    sources = _source_rows(w["id"])
+    assert len(sources) == 1
+    assert os.path.basename(sources[0]["path"]) == "upload_glossary_foo.txt"
+    assert pipeline.read_text(sources[0]["path"]) == SOURCE_TEXT
+
+
+def test_upload_analysis_txt_mixed_case_survives_analyze():
+    w = make_work()
+    _upload(w, "Analysis.txt")
+    sources = _source_rows(w["id"])
+    assert len(sources) == 1
+    assert os.path.basename(sources[0]["path"]) == "upload_Analysis.txt"
+    assert pipeline.read_text(sources[0]["path"]) == SOURCE_TEXT
+
+    pipeline.do_analyze({}, w)
+
+    sources = _source_rows(w["id"])
+    assert len(sources) == 1
+    assert os.path.basename(sources[0]["path"]) == "upload_Analysis.txt"
+    assert pipeline.read_text(sources[0]["path"]) == SOURCE_TEXT
+    analysis = pipeline.latest_artifact(w["id"], None, "analysis")
+    assert analysis is not None
+    assert os.path.basename(analysis["path"]) == pipeline.ANALYSIS_SOURCE_NAME
+    assert pipeline.read_text(analysis["path"]) != SOURCE_TEXT
