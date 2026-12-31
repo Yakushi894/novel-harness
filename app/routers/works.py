@@ -476,6 +476,8 @@ def work_delete(work_id: int):
 
 @router.post("/works/{work_id}/fanfic")
 def work_fanfic(work_id: int, fanfic: int = Form(0)):
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     db.run("UPDATE works SET fanfic=?, updated_at=? WHERE id=?",
            (1 if fanfic else 0, db.now(), work_id))
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -483,6 +485,8 @@ def work_fanfic(work_id: int, fanfic: int = Form(0)):
 
 @router.post("/works/{work_id}/websearch")
 def work_websearch(work_id: int, web_search: int = Form(0)):
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     db.run("UPDATE works SET web_search=?, updated_at=? WHERE id=?",
            (1 if web_search else 0, db.now(), work_id))
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -490,6 +494,8 @@ def work_websearch(work_id: int, web_search: int = Form(0)):
 
 @router.post("/works/{work_id}/erotic_level")
 def work_erotic_level(work_id: int, level: int = Form(1)):
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     db.run("UPDATE works SET erotic_level=?, updated_at=? WHERE id=?",
            (max(0, min(4, level)), db.now(), work_id))
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -497,6 +503,8 @@ def work_erotic_level(work_id: int, level: int = Form(1)):
 
 @router.post("/works/{work_id}/search")
 def work_search(work_id: int, mode: str = Form("word"), term: str = Form(...), origin: str = Form("")):
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     enqueue(work_id, "search_term", {"mode": mode, "term": term, "origin": origin})
     return RedirectResponse(f"/works/{work_id}", status_code=303)
 
@@ -505,10 +513,10 @@ def work_search(work_id: int, mode: str = Form("word"), term: str = Form(...), o
 def work_meta(work_id: int, request: str = Form(""), settings: str = Form(""),
               num_chapters: int = Form(3), mode: str = Form("switch"), min_chars: int = Form(0),
               continuation: int = Form(0)):
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     if mode != "single" and not pipeline.valid_chapter_number(num_chapters):
         w = db.one("SELECT * FROM works WHERE id=?", (work_id,))
-        if not w:
-            return PlainTextResponse("not found", status_code=404)
         pipeline.add_notice(w, f"章数は 1〜{pipeline.MAX_CHAPTERS} で指定してください（保存していません）。")
         return RedirectResponse(f"/works/{work_id}", status_code=303)
     db.run("UPDATE works SET request=?, settings=?, num_chapters=?, mode=?, min_chars=?, continuation=?, updated_at=? WHERE id=?",
@@ -549,6 +557,10 @@ async def work_upload(work_id: int, file: UploadFile = File(...)):
 def work_job(work_id: int, kind: str = Form(...), confirm_outline: str = Form("")):
     if kind not in pipeline.HANDLERS:
         return PlainTextResponse("bad kind", status_code=400)
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        # 存在しない作品にジョブを積むと、ワーカーが work=None で落ちて
+        # 孤児ジョブが failed で残る
+        return PlainTextResponse("not found", status_code=404)
     # 本文がある作品では、確認済みの印が無い送信ではジョブを登録しない。
     # 画面は confirm 後に confirm_outline=1 を送る。古いページからの送信対策でもある。
     if kind == "outline" and pipeline.work_has_chapter_body(work_id) and confirm_outline != "1":
@@ -654,6 +666,8 @@ def job_cancel(job_id: int):
 @router.post("/works/{work_id}/plan_cascade")
 def work_plan_cascade(work_id: int, chapter_id: int = Form(...)):
     """計画再生成が OK だった章の次章以降を、引き継ぎ状態で再生成する。"""
+    if not db.one("SELECT id FROM works WHERE id=?", (work_id,)):
+        return PlainTextResponse("not found", status_code=404)
     ch = db.one("SELECT * FROM chapters WHERE id=? AND work_id=?", (chapter_id, work_id))
     if ch:
         enqueue(work_id, "expand_plans",
