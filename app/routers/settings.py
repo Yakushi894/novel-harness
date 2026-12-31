@@ -243,6 +243,21 @@ def _search_sources_html():
             f"{boxes}</div>")
 
 
+def _effort_rows():
+    """工程別の思考の強さ（reasoning_effort、#97 H）の選択欄。"""
+    names = {"default": "サーバー任せ（既定）", "low": "弱（low）", "medium": "中（medium）", "high": "強（high）"}
+    rows = []
+    for step, label in llm.EFFORT_STEPS.items():
+        cur = db.get_setting(f"reasoning_effort_{step}", "") or "default"
+        opts = "".join(f"<option value='{v}' {'selected' if v == cur else ''}>{n}</option>"
+                       for v, n in names.items())
+        rows.append(f"<label>{label} <select name='reasoning_effort_{step}'>{opts}</select></label>")
+    return ("<div class='row'>思考の強さ reasoning_effort（工程別。ローカルの推論サーバーにだけ送ります）<br>"
+            + "<br>".join(rows)
+            + "<br>弱めると速くなりますが、状態の書き漏れや校正の見落としが増えることがあります。"
+              "同じ作品で結果を比べてから変えてください。モデルによっては効きません。</div>")
+
+
 def _webhook_status():
     """Webhook URL の状態だけを返す（URL そのものは出さない・#45）。"""
     saved = db.get_setting("chat_webhook_url", "")
@@ -371,6 +386,7 @@ def settings_form(err: str = ""):
     {_num_row('Max Tokens：2次修正', 'max_tokens_revise', pipeline.revise_max_tokens(True), '2次修正も別スレッド実行のため、実行時はモデル切替時はこの値（2次用 Context Window の80%）、同モデル時は通常ウィンドウの80%（' + format(pipeline.revise_max_tokens(False), ',') + '）を自動使用します（表示値は実行値です）')}
     {_num_row('Temperature', 'temperature', pipeline.temperature())}
     {_num_row('思考予算 reasoning_budget_tokens（0＝サーバー任せ）', 'reasoning_budget_tokens', llm.reasoning_budget(), 'thinking の上限の目安です。ジョブ表示のメーター（budget）にも使います')}
+    {_effort_rows()}
     <div class='row'><label><input type='checkbox' name='web_search_enabled' value='1' {'checked' if db.get_setting('web_search_enabled', '1') != '0' else ''}> Web検索を有効にする（用語・キャラクター検索。外部へ送るのは検索語のみ）</label></div>
     {_search_sources_html()}
     <div class='row'><label><input type='checkbox' name='show_fanfic_button' value='1' {'checked' if db.get_setting('show_fanfic_button', '1') != '0' else ''}> 二次創作ボタンを表示する</label></div>
@@ -482,6 +498,9 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
                   max_tokens_design: str = Form(""), max_tokens_chapter: str = Form(""),
                   max_tokens_summary: str = Form(""), max_tokens_revise: str = Form(""),
                   temperature: str = Form(""), reasoning_budget_tokens: str = Form(""),
+                  reasoning_effort_outline: str = Form(None), reasoning_effort_design: str = Form(None),
+                  reasoning_effort_body: str = Form(None), reasoning_effort_state: str = Form(None),
+                  reasoning_effort_revise: str = Form(None), reasoning_effort_term: str = Form(None),
                   web_search_enabled: str = Form(""),
                   show_fanfic_button: str = Form(""),
                   design_no_truncate: str = Form(""),
@@ -571,6 +590,13 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     db.set_setting("loop_body_only", "1" if loop_body_only == "1" else "0")
     db.set_setting("parser_retry", "1" if parser_retry == "1" else "0")
     db.set_setting("drop_source_after_analysis", "1" if drop_source_after_analysis == "1" else "0")
+    # #97 H：工程別の思考の強さ。欄の無い旧い画面からの送信と、選択肢に無い値では変えない
+    for step, val in (("outline", reasoning_effort_outline), ("design", reasoning_effort_design),
+                      ("body", reasoning_effort_body), ("state", reasoning_effort_state),
+                      ("revise", reasoning_effort_revise), ("term", reasoning_effort_term)):
+        # フォームの空欄は未送信と区別できないため、「サーバー任せ」は default という値で受け取る
+        if val == "default" or val in llm.EFFORT_VALUES:
+            db.set_setting(f"reasoning_effort_{step}", "" if val == "default" else val)
     # 再配置より前に Context Window を検証する。不正な値で各 Max Tokens を上書きしない
     ctx_changed_to = int(ctx_window.strip()) if _valid_number("ctx_window", ctx_window.strip()) else None
     numeric = {
