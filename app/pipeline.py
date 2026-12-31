@@ -2388,6 +2388,23 @@ def checked_terms(work):
         return []
 
 
+# 用語検索が通信エラーのまま続くときの打ち切り回数（#82）
+TERM_FAIL_MAX = 3
+
+
+def term_fail_counts(work):
+    try:
+        data = json.loads(db.get_setting(f"work:{work['id']}:term_fail_counts", "{}"))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _term_not_found(exc):
+    """検索はできたがヒットが無かった（従来どおり確認済みにして再検索しない）。"""
+    return isinstance(exc, search.LookupNotFound)
+
+
 # 用語チェックで受け付ける「種類」（#52 B）。これ以外の種類・書式の崩れた行は捨てる
 TERM_KINDS = {"スラング", "略語", "実在の固有名詞", "専門用語"}
 _HIRAGANA_ONLY = re.compile(r"[\u3041-\u309fー]+")
@@ -2452,6 +2469,8 @@ def run_term_check(work, force=False):
     #52：対象は利用者が入れた文章だけ（A）。指示を絞り「語｜種類」で選り分ける（B）。
     工程の開始時の自動実行（force=False）は、対象の文章が前回から変わっていなければ
     飛ばす（C）。手動の「用語チェック」（force=True）は必ず実行する。上限は設定（D）。
+    検索が成功した語（見つからなかった語を含む）だけ確認済みにし、通信エラーの語は
+    次回また調べる。失敗が TERM_FAIL_MAX 回続いた語は確認済み扱いにする（#82）。
     """
     if not web_search_on(work):
         return
@@ -2469,23 +2488,44 @@ def run_term_check(work, force=False):
         "auto", prompts.TERM_EXTRACT_SYSTEM,
         prompts.TERM_EXTRACT_USER.format(known="\n".join(known_all) or "（なし）", text=blob),
         max_tokens=1024, temperature=0.2, phase="用語をチェック中")
-    db.set_setting(hkey, digest)
     terms = parse_term_lines(out, known_all)[:term_check_max()]
     if not terms:
+        db.set_setting(hkey, digest)
         return
     added, cached = [], []
     existing = db.q("SELECT * FROM artifacts WHERE work_id=? AND kind='glossary'", (work["id"],))
+    fail_counts = term_fail_counts(work)
+    pending_fail = False
     for t in terms:
-        checked.append(t)
         try:
             memo, is_new = resolve_term(work, t)
-        except Exception:
+        except Exception as e:
+            # 「見つからなかった」は検索できた結果なので、従来どおり確認済みにする（#82）
+            if _term_not_found(e):
+                checked.append(t)
+                fail_counts.pop(t, None)
+                continue
+            # 通信エラー以外（用語DBへの書き込み失敗など）もここに来る。原因調査用に残す
+            print(f"[novel-harness] 用語検索に失敗: {t}: {e}", flush=True)
+            n = int(fail_counts.get(t, 0) or 0) + 1
+            fail_counts[t] = n
+            if n >= TERM_FAIL_MAX:
+                checked.append(t)
+            else:
+                pending_fail = True
             continue
+        fail_counts.pop(t, None)
+        checked.append(t)
         # 既にこの用語のメモがあれば作らない（別用語の似た名前と取り違えない・#27）
         if not glossary_artifacts_for(t, existing):
             save_artifact(work, None, "glossary", glossary_filename(t), memo)
         (added if is_new else cached).append(t)
     db.set_setting(f"work:{work['id']}:checked_terms", json.dumps(checked, ensure_ascii=False))
+    db.set_setting(f"work:{work['id']}:term_fail_counts", json.dumps(fail_counts, ensure_ascii=False))
+    # 通信エラーで未確認の語が残っている間はハッシュを保存せず、自動の再実行でも調べ直す（#82）。
+    # その間は用語抽出の llm.chat も再実行される。失敗上限で収束するが、外部接続先では呼び出しが増える
+    if not pending_fail:
+        db.set_setting(hkey, digest)
     if added:
         body = "知らない言葉があったので検索し、用語DBに追加しました：" + "、".join(added)
         add_notice(work, body)

@@ -130,3 +130,84 @@ def test_web_search_off_does_nothing(monkeypatch):
     db.set_setting("web_search_enabled", "0")
     pipeline.run_term_check(_work_with_everything(), force=True)
     assert seen == []
+
+
+def _extract_and_resolve(monkeypatch, out, resolve):
+    monkeypatch.setattr(pipeline.llm, "chat", lambda *a, **k: out)
+    monkeypatch.setattr(pipeline, "resolve_term", resolve)
+
+
+def test_comm_error_retries_same_term_on_next_check(monkeypatch):
+    """#82：1回目が通信エラーでも、次の用語チェックで同じ語を検索する。"""
+    looked = []
+    state = {"fail": True}
+
+    def resolve(work, term):
+        looked.append(term)
+        if state["fail"]:
+            raise pipeline.search.LookupNetworkError(pipeline.search.LOOKUP_NETWORK)
+        return f"【用語】{term}\n（モック）", True
+
+    _extract_and_resolve(monkeypatch, "量子もつれ｜専門用語", resolve)
+    w = _work_with_everything()
+    pipeline.run_term_check(w)
+    assert looked == ["量子もつれ"]
+    assert "量子もつれ" not in pipeline.checked_terms(w)
+    assert db.get_setting(f"work:{w['id']}:term_check_hash", "") == ""
+
+    state["fail"] = False
+    looked.clear()
+    pipeline.run_term_check(w)  # ハッシュ未保存なので自動でも再実行する
+    assert looked == ["量子もつれ"]
+    assert "量子もつれ" in pipeline.checked_terms(w)
+
+    looked.clear()
+    pipeline.do_term_check({"id": 0}, w)  # 手動でも、確認済みなら再検索しない
+    assert looked == []
+
+
+def test_not_found_term_is_not_searched_again(monkeypatch):
+    """#82：「見つからなかった」語は従来どおり再検索しない。"""
+    looked = []
+
+    def resolve(work, term):
+        looked.append(term)
+        raise pipeline.search.LookupNotFound(
+            pipeline.search.LOOKUP_NOT_FOUND + "。単語の表記を確認してください。")
+
+    _extract_and_resolve(monkeypatch, "架空語xyz｜専門用語", resolve)
+    w = _work_with_everything()
+    pipeline.run_term_check(w)
+    assert looked == ["架空語xyz"]
+    assert "架空語xyz" in pipeline.checked_terms(w)
+    assert db.get_setting(f"work:{w['id']}:term_check_hash", "") != ""
+
+    looked.clear()
+    pipeline.run_term_check(w)
+    assert looked == []
+    pipeline.do_term_check({"id": 0}, w)
+    assert looked == []
+
+
+def test_term_fail_cap_stops_retrying(monkeypatch):
+    """#82：通信エラーが上限まで続いた語は確認済み扱いにして、毎回の再検索を止める。"""
+    looked = []
+
+    def resolve(work, term):
+        looked.append(term)
+        raise ConnectionError("offline")
+
+    _extract_and_resolve(monkeypatch, "回線用語｜専門用語", resolve)
+    w = _work_with_everything()
+    for i in range(pipeline.TERM_FAIL_MAX):
+        pipeline.run_term_check(w, force=True)
+        if i + 1 < pipeline.TERM_FAIL_MAX:
+            assert "回線用語" not in pipeline.checked_terms(w)
+            assert db.get_setting(f"work:{w['id']}:term_check_hash", "") == ""
+    assert looked == ["回線用語"] * pipeline.TERM_FAIL_MAX
+    assert "回線用語" in pipeline.checked_terms(w)
+    assert db.get_setting(f"work:{w['id']}:term_check_hash", "") != ""
+
+    looked.clear()
+    pipeline.run_term_check(w, force=True)
+    assert looked == []
