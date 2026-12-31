@@ -541,6 +541,7 @@ def work_job(work_id: int, kind: str = Form(...)):
              "generate_chapters": "generating", "generate_thread": "generating",
              "revise_all": "wait_model"}.get(kind)
     if stage:
+        pipeline.remember_stage_before_job(work_id)
         pipeline.set_stage(work_id, stage)
     enqueue(work_id, kind)
     return RedirectResponse(f"/works/{work_id}", status_code=303)
@@ -587,6 +588,7 @@ def work_range(work_id: int, range_mode: str = Form(...),
                    "regen": range_mode == "regen"}
     else:
         return PlainTextResponse("bad mode", status_code=400)
+    pipeline.remember_stage_before_job(work_id)
     pipeline.set_stage(work_id, "outlining")
     enqueue(work_id, "range_generate", payload)
     return back()
@@ -613,11 +615,11 @@ def work_add_chapter(work_id: int, number: int = Form(0)):
 
 @router.post("/jobs/{job_id}/cancel")
 def job_cancel(job_id: int):
-    row = db.one("SELECT work_id FROM jobs WHERE id=?", (job_id,))
+    row = db.one("SELECT work_id, kind FROM jobs WHERE id=?", (job_id,))
     # 実行中・待機中だけを停止にする。古い画面の「取消」で、完了・失敗済みの
     # 履歴が cancelled に書き換わらないようにする（#22）
     # 待機中だけを先に止める。取り消し時点でまだ queued なら、ワーカーは
-    # 状態を戻さないので、ここで作品の状態を進み具合へ戻す（#83）
+    # 状態を戻さないので、ここで作品の状態を戻す（#83）
     cancelled_queued = db.run_count(
         "UPDATE jobs SET status='cancelled', updated_at=? "
         "WHERE id=? AND status='queued'", (db.now(), job_id))
@@ -625,7 +627,7 @@ def job_cancel(job_id: int):
         db.run("UPDATE jobs SET status='cancelled', updated_at=? "
                "WHERE id=? AND status='running'", (db.now(), job_id))
     elif row:
-        pipeline.restore_stage_if_idle(row["work_id"])
+        pipeline.restore_stage_if_idle(row["work_id"], row["kind"])
     return RedirectResponse(f"/works/{row['work_id']}" if row else "/", status_code=303)
 
 

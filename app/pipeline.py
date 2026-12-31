@@ -748,10 +748,36 @@ def set_stage(work_id, stage):
     db.run("UPDATE works SET stage=?, updated_at=? WHERE id=?", (stage, db.now(), work_id))
 
 
-# work_job / work_range がジョブ登録前に付ける、実行中を表す状態（#83）
-_IN_PROGRESS_STAGES = frozenset({
-    "analyzing", "outlining", "generating", "wait_model", "revising",
+# work_job / work_range がジョブ登録前に状態を変える工程（#83）
+_STAGE_CHANGING_KINDS = frozenset({
+    "analyze", "outline", "generate_chapters", "generate_thread",
+    "revise_all", "range_generate",
 })
+# 取り消し前の状態が残っていないときの戻し対象。wait_model は 1次出力後の
+# 停止状態でもあるので、ここには入れない
+_FALLBACK_RESTORE_STAGES = frozenset({
+    "analyzing", "outlining", "generating", "revising",
+})
+
+
+def _stage_before_key(work_id):
+    return f"work:{work_id}:stage_before_job"
+
+
+def remember_stage_before_job(work_id):
+    """ジョブ登録前の作品状態を覚える（#83）。
+
+    すでに待機・実行中のジョブがあるあいだは、最初に変える前の状態を残す。
+    """
+    key = _stage_before_key(work_id)
+    if db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
+              (work_id,)):
+        if db.one("SELECT key FROM settings WHERE key=?", (key,)):
+            return
+    w = db.one("SELECT stage FROM works WHERE id=?", (work_id,))
+    if not w:
+        return
+    db.set_setting(key, w["stage"] or "draft")
 
 
 def progress_stage(work_id):
@@ -763,6 +789,8 @@ def progress_stage(work_id):
         return "done"
     if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='draft' LIMIT 1", (work_id,)):
         return "body_ready"
+    if db.one("SELECT id FROM artifacts WHERE work_id=? AND kind='plan' LIMIT 1", (work_id,)):
+        return "plans_ready"
     if db.one("SELECT id FROM chapters WHERE work_id=? AND number>=1 AND outline<>'' LIMIT 1",
               (work_id,)):
         return "outline_review"
@@ -771,18 +799,27 @@ def progress_stage(work_id):
     return "draft"
 
 
-def restore_stage_if_idle(work_id):
-    """待機中ジョブの取り消し後、実行中・待機中が無ければ状態を進み具合へ戻す（#83）。
+def restore_stage_if_idle(work_id, job_kind=None):
+    """待機中ジョブの取り消し後、実行中・待機中が無ければ状態を戻す（#83）。
 
-    work_job はジョブ登録前に作品の状態を変える。待機中の取り消しではワーカーが
-    動かないため、状態が「生成中」などのまま残っていた。実行中ジョブの停止は
+    work_job / work_range はジョブ登録前に作品の状態を変える。待機中の取り消しでは
+    ワーカーが動かないため、状態が「生成中」などのまま残っていた。状態を変えた
+    工程の取り消しのときだけ、登録前に覚えた状態へ戻す。実行中ジョブの停止は
     ワーカー側が cancelled にするので、ここでは触らない。
     """
+    if job_kind is not None and job_kind not in _STAGE_CHANGING_KINDS:
+        return
     if db.one("SELECT id FROM jobs WHERE work_id=? AND status IN ('queued','running') LIMIT 1",
               (work_id,)):
         return
+    key = _stage_before_key(work_id)
+    saved = db.one("SELECT value FROM settings WHERE key=?", (key,))
+    if saved:
+        set_stage(work_id, saved["value"] or "draft")
+        db.run("DELETE FROM settings WHERE key=?", (key,))
+        return
     w = db.one("SELECT stage FROM works WHERE id=?", (work_id,))
-    if not w or (w["stage"] or "draft") not in _IN_PROGRESS_STAGES:
+    if not w or (w["stage"] or "draft") not in _FALLBACK_RESTORE_STAGES:
         return
     set_stage(work_id, progress_stage(work_id))
 
