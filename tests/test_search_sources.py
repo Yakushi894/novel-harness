@@ -19,7 +19,7 @@ def _reset(monkeypatch):
 def _fake_web(monkeypatch, hits_by_site=None):
     queries = []
 
-    def web(query, n=5):
+    def web(query, n=5, errors=None):
         queries.append(query)
         for domain, hits in (hits_by_site or {}).items():
             if f"site:{domain}" in query:
@@ -75,9 +75,9 @@ def test_lookup_word_uses_only_selected_sources(monkeypatch):
 
 
 def test_lookup_word_all_sources(monkeypatch):
-    monkeypatch.setattr(search, "wiktionary_extract", lambda t: "辞書の意味")
-    monkeypatch.setattr(search, "wikipedia_extract", lambda t, lang="ja": None)
-    monkeypatch.setattr(search, "wikipedia_search_titles", lambda q, lang="ja", n=5: [])
+    monkeypatch.setattr(search, "wiktionary_extract", lambda t, errors=None: "辞書の意味")
+    monkeypatch.setattr(search, "wikipedia_extract", lambda t, lang="ja", errors=None: None)
+    monkeypatch.setattr(search, "wikipedia_search_titles", lambda q, lang="ja", n=5, errors=None: [])
     nico = [{"title": "てぇてぇとは", "url": "https://dic.nicovideo.jp/a/てぇてぇ", "snippet": "ネタ"}]
     queries = _fake_web(monkeypatch, {"dic.pixiv.net": PIXIV_HITS, "dic.nicovideo.jp": nico})
     memo = search.lookup_word("てぇてぇ")
@@ -93,6 +93,19 @@ def test_nothing_found_raises(monkeypatch):
     _fake_web(monkeypatch, {})
     with pytest.raises(RuntimeError, match="Web検索で調べる辞典"):
         search.lookup_word("存在しない語")
+
+
+def test_lookup_word_network_error_is_distinct_from_not_found(monkeypatch):
+    """#82：辞典への問い合わせ失敗は「見つからなかった」と別のエラーにする。"""
+    db.set_setting("search_sources", "web")
+    monkeypatch.setattr(search, "MOCK", False)
+
+    def boom(*a, **k):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(search, "_get", boom)
+    with pytest.raises(RuntimeError, match=search.LOOKUP_NETWORK):
+        search.lookup_word("量子もつれ")
 
 
 def test_character_material_with_nicopedia_only(monkeypatch):
