@@ -154,7 +154,12 @@ def _is_property_line(s):
     return len(s) <= 24 and re.match(r"^[^:：。！？]{1,10}[:：]", s) is not None
 
 
-def detect_loop(text):
+# thinking でルールCを発火させる条件（本文は回数だけで判定する）
+_THINK_REPEAT_SHARE = 0.25   # 5回以上出たフレーズが、直近4000字に占める割合
+_THINK_REPEAT_COUNT = 15     # 占める割合が小さくても止める回数
+
+
+def detect_loop(text, thinking=False):
     """テキスト末尾の繰り返しループを検出する。検出したら dict、なければ None。
 
     判定は保守的（通常の小説本文・思考ではまず発火しない強さ）：
@@ -168,6 +173,11 @@ def detect_loop(text):
        ルールA〜Cをすり抜ける。数字を伏せた形が同じ行の連続で判定する）
     ただし「- 所持品: 特記なし」のような項目行は、状態シートで人物ごとに
     繰り返されるのが正常なため、ルールA・C・Dの数え上げから除外する。
+
+    thinking=True（思考の検査）では、ルールCを回数だけで発火させない。校正などの
+    思考は、直し方を比べるために原文の同じ文を何度も引用するのが正常なため。
+    5回以上出たフレーズの合計が直近4000字の 25% 以上を占めるか、同じフレーズが
+    15回以上出たときだけループとみなす。ルールA・B・Dは本文と同じ。
     """
     if not text:
         return None
@@ -205,9 +215,13 @@ def detect_loop(text):
         s = s.strip()
         if len(s) >= 10 and not _is_property_line(s):
             counts[s] = counts.get(s, 0) + 1
-    for s, c in counts.items():
-        if c >= 5:
-            return {"unit": s, "repeats": c, "chars": len(text)}
+    repeated = {s: c for s, c in counts.items() if c >= 5}
+    if repeated:
+        unit = max(repeated, key=repeated.get) if thinking else next(iter(repeated))
+        share = sum(len(s) * c for s, c in repeated.items()) / len(tail)
+        if (not thinking or share >= _THINK_REPEAT_SHARE
+                or repeated[unit] >= _THINK_REPEAT_COUNT):
+            return {"unit": unit, "repeats": repeated[unit], "chars": len(text)}
     # B) 周期的な繰り返し（末尾区間が p 字シフトした自分自身と一致）
     n = len(text)
     for length in (2400, 1600, 800):
@@ -736,7 +750,7 @@ def _check_loops(content, think):
         return
     if _setting("loop_body_only") == "1" and not _BODY_CALL.get():
         return
-    info = detect_loop(think)
+    info = detect_loop(think, thinking=True)
     if info:
         raise LoopDetectedError("thinking", info, content, think)
     info = detect_loop(content)
