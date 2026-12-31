@@ -231,7 +231,7 @@ def login_form(err: int = 0):
     msg = ("<p style='color:#b03a3a;font-weight:bold'>トークンが違います</p>"
            if err else "")
     return page("ログイン", msg + "<form method='post'><div class='row'>"
-                "<input type='password' name='token' placeholder='UIトークン'></div>"
+                "<label for='loginToken'>UIトークン</label> <input type='password' id='loginToken' name='token' placeholder='UIトークン'></div>"
                 "<button>ログイン</button></form>")
 
 
