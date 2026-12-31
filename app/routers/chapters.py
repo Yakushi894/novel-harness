@@ -204,7 +204,7 @@ def chapter_page(chapter_id: int):
     <button>本文＋状態（再）生成</button>
     <span>本文に合わせて終了状態（状態チェーン）と要約も作り直します（従来の再生成）。</span></form>
     <form method='post' action='/chapters/{ch['id']}/regen_full' class='act'>
-    <button>展開計画～終了状態まで自動再生成</button>
+    <button>展開計画〜終了状態まで自動再生成</button>
     <span>この章の展開計画を作り直し、その計画で本文・終了状態（状態チェーン）・要約までを自動で一括再生成します。</span></form></div>
     {prev_state_html}
     {status_line}
@@ -251,7 +251,7 @@ def chapter_regen(chapter_id: int, notes: str = Form(""), with_state: str = Form
 
 @router.post("/chapters/{chapter_id}/regen_full")
 def chapter_regen_full(chapter_id: int):
-    """展開計画～終了状態まで自動再生成（計画→本文→状態・要約を一括で作り直す）。"""
+    """展開計画〜終了状態まで自動再生成（計画→本文→状態・要約を一括で作り直す）。"""
     ch = db.one("SELECT * FROM chapters WHERE id=?", (chapter_id,))
     if not ch:
         return RedirectResponse("/", status_code=303)
