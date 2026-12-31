@@ -1,9 +1,23 @@
 """Synology Chat（Incoming Webhook）への通知。未設定なら何もしない。"""
 import os
+from urllib.parse import urlsplit
 
 import httpx
 
 ENV_WEBHOOK = os.environ.get("CHAT_WEBHOOK_URL", "")
+
+
+def is_valid_webhook_url(url: str) -> bool:
+    """http:// か https:// で始まり、ホスト名がある URL か（#115）。"""
+    url = (url or "").strip()
+    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # 不正なポート番号は ValueError
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 def webhook_url() -> str:
@@ -28,6 +42,10 @@ def notify(text: str) -> None:
     webhook = webhook_url()
     if not webhook:
         print(f"[notify:disabled] {text}", flush=True)
+        return
+    if not is_valid_webhook_url(webhook):
+        # 以前に保存された値や環境変数が不正でも送らない。URL（トークン入り）は出さない
+        print(f"[notify:error] Webhook URL の形式が不正です / {text}", flush=True)
         return
     try:
         r = httpx.post(webhook, data={"payload": '{"text": ' + _json_str(text) + "}"},

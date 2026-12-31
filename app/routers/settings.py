@@ -1,6 +1,5 @@
 """設定・バックアップ／復元のルータ（#16 段階4で main.py から分離）。"""
 import os
-from urllib.parse import urlsplit
 import shutil
 from datetime import datetime
 import sqlite3
@@ -244,9 +243,14 @@ def _search_sources_html():
 
 def _webhook_status():
     """Webhook URL の状態だけを返す（URL そのものは出さない・#45）。"""
-    if db.get_setting("chat_webhook_url", ""):
+    saved = db.get_setting("chat_webhook_url", "")
+    if saved:
+        if not notify.is_valid_webhook_url(saved):
+            return "保存済みの URL の形式が不正です（通知は送信されません。正しい URL を入れ直すか、削除してください）"
         return "設定済み"
     if notify.ENV_WEBHOOK:
+        if not notify.is_valid_webhook_url(notify.ENV_WEBHOOK):
+            return "環境変数 CHAT_WEBHOOK_URL の形式が不正です（通知は送信されません）"
         return "環境変数で設定済み"
     return "未設定"
 
@@ -542,9 +546,8 @@ def settings_save(strata_base_url: str = Form(""), strata_api_key: str = Form(""
     # #45：Webhook URL は API キーと同じ扱い（空欄なら変えない・消すのは明示の操作）
     if chat_webhook_url.strip():
         hook = chat_webhook_url.strip()
-        parts = urlsplit(hook)
         # #115：http:// か https:// で始まり、ホスト名がある URL だけ保存する
-        if parts.scheme in ("http", "https") and parts.hostname:
+        if notify.is_valid_webhook_url(hook):
             db.set_setting("chat_webhook_url", hook)
         else:
             errs.append("webhook")
