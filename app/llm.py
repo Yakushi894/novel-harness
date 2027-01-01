@@ -162,9 +162,9 @@ def _is_property_line(s):
     return len(s) <= 24 and re.match(r"^[^:：。！？]{1,10}[:：]", s) is not None
 
 
-# thinking でルールCを発火させる条件（本文は回数だけで判定する）
-_THINK_REPEAT_SHARE = 0.25   # 5回以上出たフレーズが、直近4000字に占める割合
-_THINK_REPEAT_COUNT = 15     # 占める割合が小さくても止める回数
+# thinking でルールCを発火させる条件（本文は回数だけで判定する）：
+# 5回以上出たフレーズが、直近4000字に占める割合
+_THINK_REPEAT_SHARE = 0.25
 
 
 def detect_loop(text, thinking=False):
@@ -183,9 +183,9 @@ def detect_loop(text, thinking=False):
     繰り返されるのが正常なため、ルールA・C・Dの数え上げから除外する。
 
     thinking=True（思考の検査）では、ルールCを回数だけで発火させない。校正などの
-    思考は、直し方を比べるために原文の同じ文を何度も引用するのが正常なため。
-    5回以上出たフレーズの合計が直近4000字の 25% 以上を占めるか、同じフレーズが
-    15回以上出たときだけループとみなす。ルールA・B・Dは本文と同じ。
+    思考は、原文の同じ文を何度も引用したり、「Dialogue ok」のような短い判定を
+    1文ごとに書いたりしながら先へ進むのが正常なため。5回以上出たフレーズの合計が
+    直近4000字の 25% 以上を占めるときだけループとみなす。ルールA・B・Dは本文と同じ。
     """
     if not text:
         return None
@@ -227,8 +227,7 @@ def detect_loop(text, thinking=False):
     if repeated:
         unit = max(repeated, key=repeated.get) if thinking else next(iter(repeated))
         share = sum(len(s) * c for s, c in repeated.items()) / len(tail)
-        if (not thinking or share >= _THINK_REPEAT_SHARE
-                or repeated[unit] >= _THINK_REPEAT_COUNT):
+        if not thinking or share >= _THINK_REPEAT_SHARE:
             return {"rule": "C", "unit": unit, "repeats": repeated[unit], "chars": len(text)}
     # B) 周期的な繰り返し（末尾区間が p 字シフトした自分自身と一致）
     n = len(text)
